@@ -261,14 +261,22 @@ EMIS_CACHE_MODE=lite
 UNIFORM_STEP_M=5.0
 ```
 
-Optional:
 
-```env
-API_KEY_OPEN_TOPOGRAPHY=your_key_here
-MOVES_BANK_I=assets/input_data/banks/bank1_nox_thc_co.csv
-MOVES_BANK_II=assets/input_data/banks/bank2_energy_n2o.csv
-MOVES_BANK_III=assets/input_data/banks/bank3_adjustment_rate.csv
-```
+## How to Get an OpenTopography API Key
+1. Access the OpenTopography Portal:  
+   [OpenTopography Portal](https://portal.opentopography.org)
+2. Click **“Sign Up”** or **“Create Account”**.
+3. Fill in the required information:
+   - name;
+   - email;
+   - institution, if applicable;
+   - purpose of use.
+4. Confirm your email address.
+5. After logging in, go to your profile/dashboard. 
+6. Look for an option such as:
+   - **“Request API Key”**; or
+   - **“Generate API Key”**.
+7. Copy the generated API key and use it in the project configuration.
 
 ## Commands
 
