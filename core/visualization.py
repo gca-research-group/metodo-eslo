@@ -1,0 +1,700 @@
+from __future__ import annotations
+
+"""Plotting helpers for route profiles, stop comparisons, and emissions summaries."""
+
+import logging
+from typing import Optional, Callable, List, Dict
+
+import matplotlib
+matplotlib.use("Agg")
+matplotlib.rcParams["svg.fonttype"] = "none"
+import matplotlib.pyplot as plt
+
+import numpy as np
+import pandas as pd
+
+from core.track_elevation import CUMULATIVE_DISTANCE_COL, ELEVATION_COL, NAME_COL, SMOOTHED_ELEVATION_COL
+
+STOP_NAME_PATTERN = r"Stop|Parada"
+
+
+# ==========================================================
+# Global plotting settings
+# ==========================================================
+class PlotConfig:
+    """Centralized plotting defaults used across report figures."""
+    FIGURE_SIZE = (15, 3.5)
+    FIGURE_SIZE_LARGE = (12, 6)
+    DPI = 300
+    STYLE = "seaborn-v0_8-whitegrid"
+    COLORS = {
+        "profile_original": "#388E3C",
+        "profile_smooth": "#2C6B2F",
+        "stops_original": "#000000",
+        "stops_opt": "#1E88E5",
+        "cost_line": "#2E7D32",
+    }
+    MARKER_SIZE = 35
+    LINE_WIDTH = 2
+    PROFILE_POINTS = 2000
+    FILL_ALPHA = 0.1
+    GRID_ALPHA = 0.4
+
+
+# ==========================================================
+# Human-readable metric labels
+# ==========================================================
+METRIC_LABELS: Dict[str, str] = {
+    "CO2eq_g": "CO2eq emissions (g)",
+    "CO2_g": "CO$_2$ emissions (g)",
+    "CO_g": "CO emissions (g)",
+    "NOx_g": "NOx emissions (g)",
+    "THC_g": "THC emissions (g)",
+    "PM_EC_g": "Particulate matter (EC) (g)",
+    "PM_OC_g": "Particulate matter (OC) (g)",
+}
+
+
+def metric_label(metric: str) -> str:
+    """Return a human-readable label for a metric key."""
+    return METRIC_LABELS.get(str(metric), f"Emissions ({metric})")
+
+
+# ==========================================================
+# Helpers
+# ==========================================================
+def setup_plot_style(figsize=None):
+    """Create a Matplotlib figure and axes using the shared plotting style."""
+    # [1] Keep SVG text editable in external vector editors.
+    plt.style.use(PlotConfig.STYLE)
+    figsize = figsize or PlotConfig.FIGURE_SIZE
+    return plt.subplots(figsize=figsize)
+
+
+def validate_dataframe(df, required_columns, func_name="function"):
+    """Validate that a DataFrame exists and contains the required columns."""
+    if df is None:
+        raise ValueError(f"DataFrame is None in {func_name}.")
+    missing_cols = [col for col in required_columns if col not in df.columns]
+    if missing_cols:
+        raise KeyError(
+            f"Required columns not found in {func_name}: {missing_cols}\n"
+            f"Available columns: {df.columns.tolist()}"
+        )
+
+
+def safe_save_plot(fig, output_path, close_after=True):
+    """Persist a figure and optionally close it afterward."""
+    try:
+        fig.savefig(output_path, dpi=PlotConfig.DPI, bbox_inches="tight")
+        logging.info(f"Plot saved to: {output_path}")
+    finally:
+        if close_after:
+            plt.close(fig)
+
+
+def find_stops(df: pd.DataFrame, stop_text: str = STOP_NAME_PATTERN) -> pd.DataFrame:
+    """Filter rows that represent stops based on the name column."""
+    if NAME_COL not in df.columns:
+        return pd.DataFrame()
+    return df[df[NAME_COL].astype(str).str.contains(stop_text, case=False, na=False, regex=True)]
+
+
+def _safe_pct(delta: float, base: float) -> float:
+    if abs(base) <= 1e-12:
+        return 0.0 if abs(delta) <= 1e-12 else float("inf")
+    return 100.0 * (delta / base)
+
+
+def _format_pct_label(pct: float) -> str:
+    if not np.isfinite(pct):
+        return "n/a"
+    return f"{pct:+.1f}%"
+
+
+def _build_bus_stop_labels(count: int) -> List[str]:
+    return [f"Bus stop {idx}" for idx in range(1, int(count) + 1)]
+
+
+# ==========================================================
+# Baseline elevation profiles using the official spline
+# ==========================================================
+def plot_elevation_profiles(
+    df_calculado: pd.DataFrame,
+    output_mde: str,
+    *,
+    altitude_fn: Callable[[np.ndarray], np.ndarray],
+    stop_text: str = STOP_NAME_PATTERN,
+    col_s: str = CUMULATIVE_DISTANCE_COL,
+    col_alt_orig: str = ELEVATION_COL,
+    col_alt_suav: str = SMOOTHED_ELEVATION_COL,
+):
+    """Plot raw, smoothed, and official elevation profiles for the route."""
+    validate_dataframe(df_calculado, [col_s, col_alt_orig], "plot_elevation_profiles")
+
+    fig, ax = setup_plot_style()
+
+    x = df_calculado[col_s].values.astype(float)
+    y_orig = df_calculado[col_alt_orig].values.astype(float)
+
+    ax.plot(
+        x, y_orig, "--",
+        color=PlotConfig.COLORS["profile_original"],
+        alpha=0.7,
+        label="Raw DEM elevations"
+    )
+
+    if col_alt_suav in df_calculado.columns:
+        y_suav = df_calculado[col_alt_suav].values.astype(float)
+        ax.plot(
+            x, y_suav, "-",
+            alpha=0.85,
+            linewidth=2.0,
+            label="Smoothed altitude (sampled points)"
+        )
+
+    x_dense = np.linspace(float(np.min(x)), float(np.max(x)), PlotConfig.PROFILE_POINTS)
+    y_official = altitude_fn(x_dense).astype(float)
+    ax.plot(
+        x_dense, y_official,
+        color=PlotConfig.COLORS["profile_smooth"],
+        linewidth=PlotConfig.LINE_WIDTH,
+        alpha=0.9,
+        label="Official profile (interpolated)"
+    )
+
+    stops = find_stops(df_calculado, stop_text)
+    if not stops.empty:
+        xs = stops[col_s].values.astype(float)
+        ys = altitude_fn(xs).astype(float)
+        ax.scatter(xs, ys, s=60, edgecolors="k", label="Stops", zorder=5)
+
+    ax.set_xlabel("Cumulative distance (m)")
+    ax.set_ylabel("Altitude (m)")
+    ax.set_title("Elevation profile: raw vs smoothed vs official")
+    ax.grid(True, linestyle="--", alpha=PlotConfig.GRID_ALPHA)
+    ax.legend()
+    plt.tight_layout()
+    safe_save_plot(fig, output_mde)
+
+
+# ==========================================================
+# Elevation profile with optimized stops
+# ==========================================================
+def plot_elevation_profile_with_optimization(
+    df_perfil: pd.DataFrame,
+    df_optimized_stops: Optional[pd.DataFrame],
+    output_image: str,
+    title: str,
+    *,
+    col_s: str = CUMULATIVE_DISTANCE_COL,
+    col_nome: str = NAME_COL,
+    col_s_opt: str = "StopDistance_m",
+    col_alt_opt: str = ELEVATION_COL,
+    altitude_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    stop_text: str = STOP_NAME_PATTERN,
+    profile_points: int = PlotConfig.PROFILE_POINTS,
+):
+    """Plot the official route profile together with original and optimized stops."""
+    validate_dataframe(df_perfil, [col_s, col_nome], "plot_elevation_profile_with_optimization")
+    if altitude_fn is None:
+        raise ValueError("altitude_fn is required. Use the official spline from elevation_data.")
+
+    fig, ax = setup_plot_style()
+
+    s_min = float(df_perfil[col_s].min())
+    s_max = float(df_perfil[col_s].max())
+    s_plot = np.linspace(s_min, s_max, int(profile_points))
+    alt_plot = altitude_fn(s_plot).astype(float)
+
+    ax.plot(
+        s_plot, alt_plot,
+        color=PlotConfig.COLORS["profile_smooth"],
+        linewidth=PlotConfig.LINE_WIDTH,
+        alpha=0.9,
+        label="Profile (official spline)"
+    )
+    ax.fill_between(
+        s_plot, alt_plot, float(np.min(alt_plot)),
+        color=PlotConfig.COLORS["profile_smooth"],
+        alpha=PlotConfig.FILL_ALPHA
+    )
+
+    stops = find_stops(df_perfil, stop_text=stop_text)
+    if not stops.empty:
+        xs = stops[col_s].values.astype(float)
+        ys = altitude_fn(xs).astype(float)
+        ax.scatter(
+            xs, ys,
+            s=PlotConfig.MARKER_SIZE,
+            color=PlotConfig.COLORS["stops_original"],
+            edgecolors="k",
+            label="Original stops"
+        )
+
+    if df_optimized_stops is not None and not df_optimized_stops.empty:
+        validate_dataframe(df_optimized_stops, [col_s_opt], "plot_elevation_profile_with_optimization")
+        xs2 = df_optimized_stops[col_s_opt].values.astype(float)
+        if col_alt_opt in df_optimized_stops.columns:
+            ys2 = df_optimized_stops[col_alt_opt].values.astype(float)
+        else:
+            ys2 = altitude_fn(xs2).astype(float)
+
+        ax.scatter(
+            xs2, ys2,
+            s=PlotConfig.MARKER_SIZE,
+            color=PlotConfig.COLORS["stops_opt"],
+            marker="^",
+            edgecolors="k",
+            label="Optimized stops (DP)"
+        )
+
+    ax.set_xlim(0, s_max)
+    ax.set_xlabel("Cumulative distance (m)")
+    ax.set_ylabel("Altitude (m)")
+    ax.set_title(title, pad=15)
+    ax.grid(True, linestyle="--", alpha=PlotConfig.GRID_ALPHA)
+    ax.legend()
+    plt.tight_layout()
+    safe_save_plot(fig, output_image)
+
+
+def plot_elevation_reference_comparison(
+    df_profile: pd.DataFrame,
+    output_image: str,
+    *,
+    altitude_fn: Callable[[np.ndarray], np.ndarray],
+    df_gps: Optional[pd.DataFrame] = None,
+    df_curvas_nivel: Optional[pd.DataFrame] = None,
+    stop_text: str = STOP_NAME_PATTERN,
+    col_s: str = CUMULATIVE_DISTANCE_COL,
+    col_alt_orig: str = ELEVATION_COL,
+    col_alt_suav: str = SMOOTHED_ELEVATION_COL,
+) -> None:
+    """Plot the processed profile together with optional GPS and contour references."""
+    validate_dataframe(df_profile, [col_s, col_alt_orig], "plot_elevation_reference_comparison")
+
+    fig, ax = setup_plot_style()
+
+    x_proc = df_profile[col_s].to_numpy(dtype=float)
+    y_orig = df_profile[col_alt_orig].to_numpy(dtype=float)
+    ax.plot(
+        x_proc,
+        y_orig,
+        color=PlotConfig.COLORS["profile_original"],
+        linewidth=1.5,
+        linestyle="-.",
+        alpha=0.9,
+        label="Track elevation original",
+    )
+
+    if col_alt_suav in df_profile.columns:
+        y_smooth = df_profile[col_alt_suav].to_numpy(dtype=float)
+        ax.plot(
+            x_proc,
+            y_smooth,
+            color=PlotConfig.COLORS["profile_smooth"],
+            linewidth=2.0,
+            alpha=0.9,
+            label="Track elevation smoothed",
+        )
+
+    stops_proc = find_stops(df_profile, stop_text=stop_text)
+    if not stops_proc.empty:
+        xs = stops_proc[col_s].to_numpy(dtype=float)
+        ys = altitude_fn(xs).astype(float)
+        ax.scatter(xs, ys, color="#2E7D32", s=60, marker="o", edgecolors="k", zorder=5)
+
+    x_min = float(np.min(x_proc))
+    x_max = float(np.max(x_proc))
+    y_min = float(np.min(y_orig)) - 20.0
+    y_max = float(np.max(y_orig)) + 15.0
+
+    if df_gps is not None and not df_gps.empty:
+        validate_dataframe(df_gps, [CUMULATIVE_DISTANCE_COL, ELEVATION_COL], "plot_elevation_reference_comparison[gps]")
+        x_gps = df_gps[CUMULATIVE_DISTANCE_COL].to_numpy(dtype=float)
+        y_gps = df_gps[ELEVATION_COL].to_numpy(dtype=float)
+        ax.plot(
+            x_gps,
+            y_gps,
+            color="#D32F2F",
+            linewidth=2.0,
+            alpha=0.9,
+            label="GPS",
+        )
+        stops_gps = find_stops(df_gps, stop_text=stop_text)
+        if not stops_gps.empty:
+            ax.scatter(
+                stops_gps[CUMULATIVE_DISTANCE_COL].to_numpy(dtype=float),
+                stops_gps[ELEVATION_COL].to_numpy(dtype=float),
+                color="#D32F2F",
+                s=60,
+                marker="o",
+                edgecolors="k",
+                zorder=5,
+            )
+        x_min = min(x_min, float(np.min(x_gps)))
+        x_max = max(x_max, float(np.max(x_gps)))
+        y_min = min(y_min, float(np.min(y_gps)) - 20.0)
+        y_max = max(y_max, float(np.max(y_gps)) + 15.0)
+
+    if df_curvas_nivel is not None and not df_curvas_nivel.empty:
+        validate_dataframe(
+            df_curvas_nivel,
+            [CUMULATIVE_DISTANCE_COL, ELEVATION_COL],
+            "plot_elevation_reference_comparison[curvas]",
+        )
+        x_curvas = df_curvas_nivel[CUMULATIVE_DISTANCE_COL].to_numpy(dtype=float)
+        y_curvas = df_curvas_nivel[ELEVATION_COL].to_numpy(dtype=float)
+        ax.plot(
+            x_curvas,
+            y_curvas,
+            color="#F57C00",
+            linewidth=1.8,
+            linestyle="-.",
+            alpha=0.9,
+            label="Contour lines",
+        )
+        stops_curvas = find_stops(df_curvas_nivel, stop_text=stop_text)
+        if not stops_curvas.empty:
+            ax.scatter(
+                stops_curvas[CUMULATIVE_DISTANCE_COL].to_numpy(dtype=float),
+                stops_curvas[ELEVATION_COL].to_numpy(dtype=float),
+                color="#EF6C00",
+                s=60,
+                marker="o",
+                edgecolors="k",
+                zorder=5,
+            )
+        x_min = min(x_min, float(np.min(x_curvas)))
+        x_max = max(x_max, float(np.max(x_curvas)))
+        y_min = min(y_min, float(np.min(y_curvas)) - 20.0)
+        y_max = max(y_max, float(np.max(y_curvas)) + 15.0)
+
+    y_margin = (y_max - y_min) * 0.1 if y_max > y_min else 10.0
+    ax.set_xlim(x_min, x_max)
+    ax.set_ylim(max(y_min - y_margin, 0.0), y_max + y_margin)
+    ax.set_xlabel("Cumulative distance (m)")
+    ax.set_ylabel("Altitude (m)")
+    ax.set_title("Reference profile comparison")
+    ax.grid(True, linestyle="--", alpha=PlotConfig.GRID_ALPHA)
+    ax.legend()
+    plt.tight_layout(pad=1.5)
+    safe_save_plot(fig, output_image)
+
+
+def _prepare_reference_series(
+    df: pd.DataFrame,
+    *,
+    distance_col: str,
+    altitude_col: str,
+) -> pd.DataFrame:
+    series = df[[distance_col, altitude_col]].copy()
+    series[distance_col] = pd.to_numeric(series[distance_col], errors="coerce")
+    series[altitude_col] = pd.to_numeric(series[altitude_col], errors="coerce")
+    series = series.dropna().sort_values(distance_col).drop_duplicates(subset=[distance_col], keep="last")
+    return series.reset_index(drop=True)
+
+
+def _build_common_distance_grid(
+    left: pd.DataFrame,
+    right: pd.DataFrame,
+    *,
+    distance_col: str,
+    samples: int = 300,
+) -> np.ndarray | None:
+    lo = max(float(left[distance_col].min()), float(right[distance_col].min()))
+    hi = min(float(left[distance_col].max()), float(right[distance_col].max()))
+    if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+        return None
+    return np.linspace(lo, hi, int(samples))
+
+
+def _compute_error_metrics(values_ref: np.ndarray, values_cmp: np.ndarray) -> Dict[str, float]:
+    abs_err = np.abs(np.asarray(values_ref, dtype=float) - np.asarray(values_cmp, dtype=float))
+    return {
+        "RMSE": float(np.sqrt(np.mean(abs_err**2))),
+        "MAE": float(np.mean(abs_err)),
+        "MaxAE": float(np.max(abs_err)),
+        "STD": float(np.std(abs_err)),
+    }
+
+
+def _compute_theta_deg_from_profile(distance_m: np.ndarray, altitude_m: np.ndarray) -> np.ndarray:
+    ds = np.gradient(np.asarray(distance_m, dtype=float))
+    dz = np.gradient(np.asarray(altitude_m, dtype=float))
+    slope = np.divide(dz, ds, out=np.zeros_like(dz, dtype=float), where=np.abs(ds) > 1e-12)
+    return np.degrees(np.arctan(slope))
+
+
+def build_reference_profile_comparison_metrics(
+    df_profile: pd.DataFrame,
+    *,
+    df_gps: Optional[pd.DataFrame] = None,
+    df_curvas_nivel: Optional[pd.DataFrame] = None,
+    col_s: str = CUMULATIVE_DISTANCE_COL,
+    col_alt_orig: str = ELEVATION_COL,
+    col_alt_suav: str = SMOOTHED_ELEVATION_COL,
+) -> pd.DataFrame:
+    """Build pairwise comparison metrics for optional reference profiles."""
+    base_original = _prepare_reference_series(df_profile, distance_col=col_s, altitude_col=col_alt_orig)
+    base_smoothed = _prepare_reference_series(df_profile, distance_col=col_s, altitude_col=col_alt_suav)
+
+    gps_series = None
+    if df_gps is not None and not df_gps.empty:
+        gps_series = _prepare_reference_series(df_gps, distance_col=CUMULATIVE_DISTANCE_COL, altitude_col=ELEVATION_COL)
+
+    curvas_series = None
+    if df_curvas_nivel is not None and not df_curvas_nivel.empty:
+        curvas_series = _prepare_reference_series(
+            df_curvas_nivel,
+            distance_col=CUMULATIVE_DISTANCE_COL,
+            altitude_col=ELEVATION_COL,
+        )
+
+    comparisons: List[tuple[str, pd.DataFrame, pd.DataFrame]] = [
+        ("DEM Original x Smoothed", base_original, base_smoothed),
+    ]
+    if gps_series is not None:
+        comparisons.extend(
+            [
+                ("DEM Smoothed x GPS", base_smoothed, gps_series),
+                ("DEM Original x GPS", base_original, gps_series),
+            ]
+        )
+    if curvas_series is not None:
+        comparisons.extend(
+            [
+                ("DEM Smoothed x Contour Lines", base_smoothed, curvas_series),
+                ("DEM Original x Contour Lines", base_original, curvas_series),
+            ]
+        )
+    if gps_series is not None and curvas_series is not None:
+        comparisons.append(("Contour Lines x GPS", curvas_series, gps_series))
+
+    rows: List[Dict[str, float | str]] = []
+    for label, left, right in comparisons:
+        grid = _build_common_distance_grid(left, right, distance_col=col_s)
+        if grid is None:
+            logging.warning("Skipping comparison '%s' because the profiles do not overlap.", label)
+            continue
+
+        left_alt = np.interp(grid, left[col_s].to_numpy(dtype=float), left.iloc[:, 1].to_numpy(dtype=float))
+        right_alt = np.interp(grid, right[col_s].to_numpy(dtype=float), right.iloc[:, 1].to_numpy(dtype=float))
+
+        alt_metrics = _compute_error_metrics(left_alt, right_alt)
+        left_theta = _compute_theta_deg_from_profile(grid, left_alt)
+        right_theta = _compute_theta_deg_from_profile(grid, right_alt)
+        theta_metrics = _compute_error_metrics(left_theta, right_theta)
+
+        rows.append(
+            {
+                "Comparison": label,
+                "RMSE (m)": alt_metrics["RMSE"],
+                "MAE (m)": alt_metrics["MAE"],
+                "MaxAE (m)": alt_metrics["MaxAE"],
+                "STD (m)": alt_metrics["STD"],
+                "RMSE (deg)": theta_metrics["RMSE"],
+                "MAE (deg)": theta_metrics["MAE"],
+                "MaxAE (deg)": theta_metrics["MaxAE"],
+                "STD (deg)": theta_metrics["STD"],
+            }
+        )
+
+    return pd.DataFrame(rows)
+
+
+def build_global_dataframe(
+    df_stop: pd.DataFrame,
+    *,
+    metrics: List[str],
+) -> pd.DataFrame:
+    """
+    Build the global summary from the per-stop table.
+    """
+    out = []
+    for m in metrics:
+        total_base = float(df_stop[f"{m}_base"].sum())
+        total_opt = float(df_stop[f"{m}_opt"].sum())
+        delta = total_opt - total_base
+        pct = _safe_pct(delta, total_base)
+
+        out.append({
+            "metric": m,
+            "label": metric_label(m),
+            "total_base": total_base,
+            "total_opt": total_opt,
+            "delta": delta,
+            "pct": pct,
+        })
+    return pd.DataFrame(out)
+
+
+# ==========================================================
+# Absolute comparison charts
+# ==========================================================
+def plot_global_comparison(
+    df_global,
+    *,
+    metric,
+    output_png=None
+):
+
+    validate_dataframe(
+        df_global,
+        ["metric", "total_base", "total_opt", "label"],
+        "plot_global_comparison"
+    )
+
+    row = df_global[df_global["metric"] == metric]
+    if row.empty:
+        raise ValueError(f"Metric {metric} was not found.")
+
+    b = float(row["total_base"].iloc[0])
+    o = float(row["total_opt"].iloc[0])
+    rot = str(row["label"].iloc[0])
+    delta = float(row["delta"].iloc[0]) if "delta" in row.columns else (o - b)
+    pct = float(row["pct"].iloc[0]) if "pct" in row.columns else _safe_pct(delta, b)
+
+    fig, ax = setup_plot_style((6, 4))
+
+    bars = ax.bar(
+        ["Baseline", "Optimized"],
+        [b, o],
+        color=["#9E9E9E", PlotConfig.COLORS["stops_opt"]],
+    )
+    ax.set_ylabel(rot)
+    ax.set_title(rot)
+    ax.grid(axis="y", alpha=PlotConfig.GRID_ALPHA)
+
+    y_max = float(max(b, o))
+    y_pad = 0.05 * y_max if y_max > 0 else 1.0
+    labels = [
+        f"{b:,.2f}\n0.0%",
+        f"{o:,.2f}\n{_format_pct_label(pct)}",
+    ]
+    for bar, label in zip(bars, labels):
+        ax.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            bar.get_height() + y_pad,
+            label,
+            ha="center",
+            va="bottom",
+            fontsize=9,
+        )
+
+    ax.text(
+        0.5,
+        0.97,
+        f"Delta: {delta:,.2f} ({_format_pct_label(pct)})",
+        transform=ax.transAxes,
+        ha="center",
+        va="top",
+        fontsize=10,
+        bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "alpha": 0.85, "edgecolor": "#CCCCCC"},
+    )
+    ax.set_ylim(0.0, y_max + 4.0 * y_pad)
+
+    if output_png:
+        safe_save_plot(fig, output_png)
+    else:
+        plt.show()
+
+
+def plot_absolute_by_stop_in_blocks(
+    df_stop: pd.DataFrame,
+    *,
+    metric: str,
+    col_nome: str = NAME_COL,
+    group_size: int = 3,
+    order: str = "original",  # "original", "base_desc", "opt_desc"
+    output_png: Optional[str] = None,
+    title: Optional[str] = None,
+):
+    """
+    Plot absolute values by stop (Original vs Optimized)
+    using horizontal bars with all stops in the same file.
+    """
+
+    col_b = f"{metric}_base"
+    col_o = f"{metric}_opt"
+
+    validate_dataframe(df_stop, [col_nome, col_b, col_o], "plot_absolute_by_stop_in_blocks")
+
+    dfp = df_stop[[col_nome, col_b, col_o]].copy()
+
+    dfp[col_b] = pd.to_numeric(dfp[col_b], errors="coerce").fillna(0.0)
+    dfp[col_o] = pd.to_numeric(dfp[col_o], errors="coerce").fillna(0.0)
+    pct_values = [
+        _safe_pct(float(opt) - float(base), float(base))
+        for base, opt in zip(dfp[col_b].values, dfp[col_o].values)
+    ]
+
+    if order == "base_desc":
+        dfp = dfp.sort_values(col_b, ascending=False, kind="mergesort")
+    elif order == "opt_desc":
+        dfp = dfp.sort_values(col_o, ascending=False, kind="mergesort")
+    else:
+        dfp = dfp.reset_index(drop=True)
+
+    dfp["__pct__"] = pct_values
+
+    n = len(dfp)
+
+    if n == 0:
+        raise ValueError("df_stop is empty.")
+
+    # Controlled dynamic height.
+    height = max(6.0, min(0.45 * n, 60))  # Avoid absurdly tall figures.
+
+    fig, ax = setup_plot_style((14, height))
+
+    y = np.arange(n)
+    h = 0.40
+
+    ax.barh(y - h/2, dfp[col_b].values, height=h, label="Baseline")
+    ax.barh(y + h/2, dfp[col_o].values, height=h, label="Optimized")
+
+    # [2] Label stops by displayed order instead of source naming.
+    ax.set_yticks(y)
+    ax.set_yticklabels(_build_bus_stop_labels(n), fontsize=9)
+    ax.invert_yaxis()
+
+    ax.set_xlabel(metric_label(metric))
+    ax.set_title(
+        title or f"{metric_label(metric)} - Original vs Optimized"
+    )
+
+    # [3] Show per-stop relative change without changing the absolute bar scale.
+    x_max = float(max(np.max(dfp[col_b].values), np.max(dfp[col_o].values)))
+    x_pad = 0.04 * x_max if x_max > 0 else 1.0
+    for yi, base_val, opt_val, pct_val in zip(y, dfp[col_b].values, dfp[col_o].values, dfp["__pct__"].values):
+        anchor = max(float(base_val), float(opt_val))
+        ax.text(
+            anchor + x_pad,
+            yi,
+            _format_pct_label(float(pct_val)),
+            va="center",
+            ha="left",
+            fontsize=9,
+        )
+
+    ax.set_xlim(0.0, x_max + 5.0 * x_pad)
+    ax.grid(axis="x", alpha=0.3)
+    ax.legend(loc="best")
+
+    # Visual separators between groups.
+    if group_size and group_size > 0:
+        for k in range(group_size, n, group_size):
+            ax.axhline(k - 0.5, linewidth=1.0, alpha=0.35)
+
+    plt.tight_layout()
+
+    if output_png:
+        safe_save_plot(fig, output_png)
+    else:
+        plt.show()
+
+
+
+

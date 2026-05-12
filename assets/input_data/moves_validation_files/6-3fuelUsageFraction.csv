@@ -1,0 +1,5 @@
+countyID,fuelYearID,modelYearGroupID,sourceBinFuelTypeID,fuelSupplyFuelTypeID,usageFraction
+53013,2024,0,2,2,1
+53013,2024,0,1,1,1
+53013,2024,0,3,3,1
+53013,2024,0,9,9,1

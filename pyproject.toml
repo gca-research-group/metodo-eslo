@@ -1,0 +1,44 @@
+[project]
+name = "pesquisanovo"
+version = "0.1.0"
+description = ""
+authors = [
+    {name = "Luciana Machado Cardoso",email = "luciana.c@sou.unijui.edu.br"}
+]
+license = {text = "MIT"}
+readme = "README.md"
+
+
+[tool.poetry.dependencies]
+python = "^3.11"
+sqlalchemy = "^2.0.23"
+alembic = "^1.13.0"
+pytest-cov = "^4.1.0"
+rasterio = "^1.4.3"
+geopy = "^2.4.1"
+pandas = "^2.2.3"
+requests = "^2.32.3"
+scipy = "^1.15.2"
+matplotlib = "^3.10.1"
+dotenv = "^0.9.9"
+pyproj = "^3.7.1"
+ezdxf = "^1.3.0"
+
+
+[tool.poetry.group.dev.dependencies]
+blue = "^0.9.1"
+isort = "^5.12.0"
+taskipy = "^1.12.0"
+autoflake = "^1.7.8"
+pytest = "^7.4.2"
+
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+
+[tool.taskipy.tasks]
+lint = "autoflake --in-place --exclude=*/migrations/* --remove-all-unused-imports -r . && blue . && isort ."
+pre_test = "task lint"
+test = "pytest -s -x --cov-report=html --cov project -vv"

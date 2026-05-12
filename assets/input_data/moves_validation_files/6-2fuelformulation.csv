@@ -1,0 +1,5 @@
+fuelFormulationID,fuelSubtypeID,RVP,sulfurLevel,ETOHVolume,MTBEVolume,ETBEVolume,TAMEVolume,aromaticContent,olefinContent,benzeneContent,e200,e300,BioDieselEsterVolume,CetaneIndex,PAHContent,T50,T90
+25000,20,0,15,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+30,30,0,7.6,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+90,90,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+9151,12,13.5,10.43,9.866,0,0,0,18.8,7.34,0.626,59.88,89.08,0,0,0,156.68,304.23

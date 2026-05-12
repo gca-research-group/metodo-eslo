@@ -1,0 +1,7 @@
+
+**__pycache__**
+.env
+.venv
+logs
+assets/input_data/line**
+assets/urban_geotiffs

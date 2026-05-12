@@ -1,0 +1,7 @@
+polProcessID,sourceTypeID,regClassID,fuelTypeID,beginModelYearID,endModelYearID,emissionRateAdjustment,dataSourceID
+9101,42,48,2,2021,2021,0.9297,
+9101,42,48,2,2022,2022,0.9297,
+9101,42,48,2,2023,2023,0.9297,
+9101,42,48,2,2024,2024,0.8823,
+9101,42,48,2,2025,2025,0.8823,
+9101,42,48,2,2026,2026,0.8823,
