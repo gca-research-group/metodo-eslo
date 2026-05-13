@@ -664,14 +664,12 @@ def plot_absolute_by_stop_in_blocks(
     ax.set_yticklabels([f"{stop_prefix} {idx}" for idx in range(1, n + 1)], fontsize=12)
     ax.invert_yaxis()
 
+    plot_title = None
+
     ax.set_xlabel(metric_label(metric), fontsize=13)
     ax.tick_params(axis="x", labelsize=11)
     ax.tick_params(axis="y", labelsize=12, length=0)
-    ax.set_title(
-        title or f"{metric_label(metric)} - Original vs {optimized_label}",
-        fontsize=14,
-        pad=8,
-    )
+    fig.suptitle(plot_title, fontsize=14, y=0.97)
     ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
 
     # [3] Show per-stop relative change without changing the absolute bar scale.
@@ -692,7 +690,7 @@ def plot_absolute_by_stop_in_blocks(
     ax.grid(axis="x", alpha=0.3)
     ax.legend(
         loc="lower center",
-        bbox_to_anchor=(0.5, 1.02),
+        bbox_to_anchor=(0.5, 1.01),
         ncol=2,
         frameon=False,
         fontsize=11,
@@ -704,7 +702,7 @@ def plot_absolute_by_stop_in_blocks(
         for k in range(group_size, n, group_size):
             ax.axhline(k - 0.5, linewidth=1.0, alpha=0.35)
 
-    fig.subplots_adjust(left=0.18, right=0.97, top=0.84, bottom=0.14)
+    fig.subplots_adjust(left=0.18, right=0.97, top=0.79, bottom=0.14)
 
     if output_png:
         safe_save_plot(fig, output_png)
