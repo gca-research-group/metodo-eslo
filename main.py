@@ -709,7 +709,6 @@ def export_plots(
         df_profile,
         df_stops_opt,
         output_image=os.path.join(track_elevation_dir, "optimized_profile_dp.svg"),
-        title="Profile - DP optimization (CO2e)",
         col_s=CUMULATIVE_DISTANCE_COL,
         altitude_fn=altitude_fn,
         col_s_opt="StopDistance_m",

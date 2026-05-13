@@ -117,6 +117,11 @@ def _build_bus_stop_labels(count: int) -> List[str]:
     return [f"Bus stop {idx}" for idx in range(1, int(count) + 1)]
 
 
+def _uses_portuguese_stop_labels(values: pd.Series | List[str] | np.ndarray) -> bool:
+    series = pd.Series(values, copy=False)
+    return series.astype(str).str.contains("Parada", case=False, na=False).any()
+
+
 # ==========================================================
 # Baseline elevation profiles using the official spline
 # ==========================================================
@@ -186,7 +191,7 @@ def plot_elevation_profile_with_optimization(
     df_perfil: pd.DataFrame,
     df_optimized_stops: Optional[pd.DataFrame],
     output_image: str,
-    title: str,
+    title: Optional[str] = None,
     *,
     col_s: str = CUMULATIVE_DISTANCE_COL,
     col_nome: str = NAME_COL,
@@ -201,7 +206,16 @@ def plot_elevation_profile_with_optimization(
     if altitude_fn is None:
         raise ValueError("altitude_fn is required. Use the official spline from elevation_data.")
 
-    fig, ax = setup_plot_style()
+    uses_portuguese_labels = _uses_portuguese_stop_labels(df_perfil[col_nome])
+    language_labels = {
+        "profile": "Perfil oficial" if uses_portuguese_labels else "Official profile",
+        "original_stops": "Paradas originais" if uses_portuguese_labels else "Original stops",
+        "optimized_stops": "Paradas otimizadas (DP)" if uses_portuguese_labels else "Optimized stops (DP)",
+        "xlabel": "Distancia acumulada (m)" if uses_portuguese_labels else "Cumulative distance (m)",
+        "ylabel": "Altitude (m)",
+    }
+
+    fig, ax = setup_plot_style((10.5, 4.6))
 
     s_min = float(df_perfil[col_s].min())
     s_max = float(df_perfil[col_s].max())
@@ -211,9 +225,9 @@ def plot_elevation_profile_with_optimization(
     ax.plot(
         s_plot, alt_plot,
         color=PlotConfig.COLORS["profile_smooth"],
-        linewidth=PlotConfig.LINE_WIDTH,
+        linewidth=2.2,
         alpha=0.9,
-        label="Profile (official spline)"
+        label=language_labels["profile"]
     )
     ax.fill_between(
         s_plot, alt_plot, float(np.min(alt_plot)),
@@ -227,10 +241,13 @@ def plot_elevation_profile_with_optimization(
         ys = altitude_fn(xs).astype(float)
         ax.scatter(
             xs, ys,
-            s=PlotConfig.MARKER_SIZE,
-            color=PlotConfig.COLORS["stops_original"],
+            s=68,
+            color="#1565C0",
+            marker="o",
             edgecolors="k",
-            label="Original stops"
+            linewidths=0.8,
+            label=language_labels["original_stops"],
+            zorder=6,
         )
 
     if df_optimized_stops is not None and not df_optimized_stops.empty:
@@ -243,20 +260,34 @@ def plot_elevation_profile_with_optimization(
 
         ax.scatter(
             xs2, ys2,
-            s=PlotConfig.MARKER_SIZE,
-            color=PlotConfig.COLORS["stops_opt"],
+            s=78,
+            color="#D32F2F",
             marker="^",
             edgecolors="k",
-            label="Optimized stops (DP)"
+            linewidths=0.8,
+            label=language_labels["optimized_stops"],
+            zorder=7,
         )
 
     ax.set_xlim(0, s_max)
-    ax.set_xlabel("Cumulative distance (m)")
-    ax.set_ylabel("Altitude (m)")
-    ax.set_title(title, pad=15)
+    ax.set_xlabel(language_labels["xlabel"], fontsize=12)
+    ax.set_ylabel(language_labels["ylabel"], fontsize=12)
+    ax.tick_params(axis="both", labelsize=10)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=7))
     ax.grid(True, linestyle="--", alpha=PlotConfig.GRID_ALPHA)
-    ax.legend()
-    plt.tight_layout()
+    ax.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.01),
+        ncol=3 if df_optimized_stops is not None and not df_optimized_stops.empty else 2,
+        frameon=False,
+        fontsize=10.5,
+        borderaxespad=0.0,
+    )
+    if title:
+        fig.suptitle(title, fontsize=14, y=0.98)
+        fig.subplots_adjust(left=0.08, right=0.98, top=0.82, bottom=0.18)
+    else:
+        fig.subplots_adjust(left=0.08, right=0.98, top=0.80, bottom=0.18)
     safe_save_plot(fig, output_image)
 
 
@@ -708,7 +739,6 @@ def plot_absolute_by_stop_in_blocks(
         safe_save_plot(fig, output_png)
     else:
         plt.show()
-
 
 
 
