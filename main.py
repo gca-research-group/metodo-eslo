@@ -982,7 +982,9 @@ def main() -> None:
     base_path_map = ensure_directories()
     line_dirs = discover_line_dirs(base_path_map["input_data_dir"])
     failures: List[Tuple[str, str]] = []
+    total_routes = 0
     if line_dirs:
+        total_routes = len(line_dirs)
         logging.info("Found %d line(s) in %s", len(line_dirs), base_path_map["input_data_dir"])
         for index, line_dir in enumerate(line_dirs, start=1):
             route_path_map = build_line_route_path_map(base_path_map, line_dir)
@@ -1005,6 +1007,7 @@ def main() -> None:
                 "Add directories such as line_1, line_2, etc., or KML files directly in the input folder."
             )
 
+        total_routes = len(kml_files)
         logging.info("Found %d KML file(s) in %s", len(kml_files), base_path_map["input_data_dir"])
         for index, kml_path in enumerate(kml_files, start=1):
             route_path_map = build_route_path_map(base_path_map, kml_path)
@@ -1023,6 +1026,12 @@ def main() -> None:
     if failures:
         failure_summary = ", ".join(f"{route_name}: {error}" for route_name, error in failures)
         raise RuntimeError(f"{len(failures)} route(s) failed during processing: {failure_summary}")
+
+    logging.info(
+        "Algorithm finished successfully. %d route(s)/line(s) processed. Outputs available in %s",
+        total_routes,
+        base_path_map["output_dir"],
+    )
 
 
 if __name__ == "__main__":
