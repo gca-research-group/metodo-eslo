@@ -9,6 +9,7 @@ import matplotlib
 matplotlib.use("Agg")
 matplotlib.rcParams["svg.fonttype"] = "none"
 import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator
 
 import numpy as np
 import pandas as pd
@@ -644,30 +645,38 @@ def plot_absolute_by_stop_in_blocks(
     if n == 0:
         raise ValueError("df_stop is empty.")
 
-    # Controlled dynamic height.
-    height = max(6.0, min(0.45 * n, 60))  # Avoid absurdly tall figures.
-
-    fig, ax = setup_plot_style((14, height))
+    # Keep the figure compact enough for A4 placement while preserving readability.
+    height = max(3.6, min(0.78 * n + 0.8, 10.5))
+    fig, ax = setup_plot_style((9.2, height))
 
     y = np.arange(n)
-    h = 0.40
+    h = 0.38
 
-    ax.barh(y - h/2, dfp[col_b].values, height=h, label="Baseline")
-    ax.barh(y + h/2, dfp[col_o].values, height=h, label="Optimized")
+    uses_portuguese_labels = dfp[col_nome].astype(str).str.contains("Parada", case=False, na=False).any()
+    stop_prefix = "Parada" if uses_portuguese_labels else "Stop"
+    optimized_label = "Otimizado" if uses_portuguese_labels else "Optimized"
+
+    ax.barh(y - h/2, dfp[col_b].values, height=h, label="Original")
+    ax.barh(y + h/2, dfp[col_o].values, height=h, label=optimized_label)
 
     # [2] Label stops by displayed order instead of source naming.
     ax.set_yticks(y)
-    ax.set_yticklabels(_build_bus_stop_labels(n), fontsize=9)
+    ax.set_yticklabels([f"{stop_prefix} {idx}" for idx in range(1, n + 1)], fontsize=12)
     ax.invert_yaxis()
 
-    ax.set_xlabel(metric_label(metric))
+    ax.set_xlabel(metric_label(metric), fontsize=13)
+    ax.tick_params(axis="x", labelsize=11)
+    ax.tick_params(axis="y", labelsize=12, length=0)
     ax.set_title(
-        title or f"{metric_label(metric)} - Original vs Optimized"
+        title or f"{metric_label(metric)} - Original vs {optimized_label}",
+        fontsize=14,
+        pad=8,
     )
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
 
     # [3] Show per-stop relative change without changing the absolute bar scale.
     x_max = float(max(np.max(dfp[col_b].values), np.max(dfp[col_o].values)))
-    x_pad = 0.04 * x_max if x_max > 0 else 1.0
+    x_pad = 0.02 * x_max if x_max > 0 else 1.0
     for yi, base_val, opt_val, pct_val in zip(y, dfp[col_b].values, dfp[col_o].values, dfp["__pct__"].values):
         anchor = max(float(base_val), float(opt_val))
         ax.text(
@@ -676,19 +685,26 @@ def plot_absolute_by_stop_in_blocks(
             _format_pct_label(float(pct_val)),
             va="center",
             ha="left",
-            fontsize=9,
+            fontsize=11,
         )
 
-    ax.set_xlim(0.0, x_max + 5.0 * x_pad)
+    ax.set_xlim(0.0, x_max + 3.2 * x_pad)
     ax.grid(axis="x", alpha=0.3)
-    ax.legend(loc="best")
+    ax.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.02),
+        ncol=2,
+        frameon=False,
+        fontsize=11,
+        borderaxespad=0.0,
+    )
 
     # Visual separators between groups.
     if group_size and group_size > 0:
         for k in range(group_size, n, group_size):
             ax.axhline(k - 0.5, linewidth=1.0, alpha=0.35)
 
-    plt.tight_layout()
+    fig.subplots_adjust(left=0.18, right=0.97, top=0.84, bottom=0.14)
 
     if output_png:
         safe_save_plot(fig, output_png)
