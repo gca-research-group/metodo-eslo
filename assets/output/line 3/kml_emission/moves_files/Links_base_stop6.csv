@@ -1,3 +1,0 @@
-linkID,countyID,zoneID,roadTypeID,linkLength,linkVolume,linkAvgSpeed,linkAvgGrade,linkDescription
-1,53013,530130,5,0.06089821246417064,1.0,11.548842399878087,0.012942478036291139,base_stop6
-2,53013,530130,1,1e-05,0.0,0.0,0.0,offnetwork_dummy
