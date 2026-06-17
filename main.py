@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import numpy as np
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Tuple
 
@@ -378,14 +379,14 @@ def _ordered_pollutant_keys(emissions: Dict[str, Any]) -> List[str]:
         keys.append(key)
 
     preferred_order = [
+        "CH4_g",
+        "CO2_g",
+        "CO2eq_g",
         "CO_g",
         "NOx_g",
         "THC_g",
-        "HC_g",
-        "CH4_g",
-        "N2O_g",
-        "CO2_g",
-        "CO2eq_g",
+        "NO2_g",
+        
     ]
     ranked = [key for key in preferred_order if key in keys]
     ranked.extend(sorted(key for key in keys if key not in preferred_order))
@@ -409,6 +410,62 @@ def build_emission_stop_dataframe(emissions: Dict[str, Any]) -> pd.DataFrame:
 
     return pd.DataFrame(rows, columns=["Pollutant", "g_per_h", "g_per_m", "g_per_mi", "g_window"])
 
+def build_stop_pollutant_comparison_dataframe(
+    stops: List[Dict[str, Any]],
+    emission_original_dir: str,
+    emission_opt_dir: str,
+) -> pd.DataFrame:
+
+    rows = []
+
+    for stop in stops:
+        stop_id = int(stop["id"])
+        stop_label = str(stop.get("name", f"Stop_{stop_id + 1}"))
+
+        base_csv = os.path.join(
+            emission_original_dir,
+            f"emission_stop{stop_id + 1}.csv",
+        )
+        opt_csv = os.path.join(
+            emission_opt_dir,
+            f"emission_stop{stop_id + 1}.csv",
+        )
+
+        if not os.path.exists(base_csv) or not os.path.exists(opt_csv):
+            continue
+
+        df_base = pd.read_csv(base_csv)
+        df_opt = pd.read_csv(opt_csv)
+
+        df_merge = pd.merge(
+            df_base[["Pollutant", "g_per_mi"]].rename(
+                columns={"g_per_mi": "Original"}
+            ),
+            df_opt[["Pollutant", "g_per_mi"]].rename(
+                columns={"g_per_mi": "Optimized"}
+            ),
+            on="Pollutant",
+            how="outer",
+        )
+
+        row = {"Stop": stop_label}
+
+        for _, r in df_merge.iterrows():
+
+            pol = str(r["Pollutant"])
+
+            original = pd.to_numeric(r["Original"], errors="coerce")
+            optimized = pd.to_numeric(r["Optimized"], errors="coerce")
+
+            delta = optimized - original
+
+            row[f"{pol}_Original"] = original
+            row[f"{pol}_Optimized"] = optimized
+            row[f"{pol}_Delta"] = delta
+
+        rows.append(row)
+
+    return pd.DataFrame(rows)
 
 def _build_stop_points_dataframe(stops: List[Dict[str, Any]], geometry: Dict[str, Any], positions: List[float]) -> pd.DataFrame:
     # [1] Map discrete stop positions back to route coordinates.
@@ -683,7 +740,6 @@ def export_audit_kinematic_profiles(
     df_base_profile.to_csv(f"{optimization_dir}/kinematic_profile_base.csv", index=False)
     df_optimized_profile.to_csv(f"{optimization_dir}/kinematic_profile_optimized_dp.csv", index=False)
 
-
 def export_plots(
     df_profile: pd.DataFrame,
     df_stops_opt: pd.DataFrame,
@@ -844,24 +900,7 @@ def run_emissions_pipeline_for_profile(
         cfg=cfg,
         emis_cache=emis_cache,
     )
-    export_stop_results_csv(
-        df_stop_results,
-        os.path.join(path_map["optimization_results_dir"], "stop_results_co2eq.csv"),
-    )
 
-    df_stop_results_gmi = build_stop_emissions_gmi_dataframe(
-        stops=stops,
-        best_sol=best_sol,
-        geometry=geometry,
-        template=template,
-        rates_pack=rates_pack,
-        cfg=cfg,
-        emis_cache=emis_cache,
-    )
-    export_stop_results_csv(
-        df_stop_results_gmi,
-        os.path.join(path_map["optimization_results_dir"], "stop_results_gmi.csv"),
-    )
 
     export_moves_for_stops(
         stops=stops,
@@ -878,6 +917,20 @@ def run_emissions_pipeline_for_profile(
         road_type_id=5,
         hour_day_id=165,
         source_type_id=42,
+    )
+
+    df_pollutant_comparison = build_stop_pollutant_comparison_dataframe(
+        stops=stops,
+        emission_original_dir=path_map["emission_original_dir"],
+        emission_opt_dir=path_map["emission_opt_dir"],
+    )
+
+    df_pollutant_comparison.to_csv(
+        os.path.join(
+            path_map["optimization_results_dir"],
+            "stop_pollutant_comparison.csv"
+        ),
+        index=False,
     )
 
     export_plots(
