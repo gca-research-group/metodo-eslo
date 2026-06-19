@@ -537,6 +537,10 @@ def generate_kinematic_launch_profile(
     if not (s_min <= s_center <= s_max):
         return pd.DataFrame()
 
+    effective_before_m = min(dist_before_m, max(0.0, s_center - s_min))
+    effective_after_m = min(dist_after_m, max(0.0, s_max - s_center))
+    effective_window_m = float(effective_before_m + effective_after_m)
+
     if RELATIVE_DISTANCE_COL not in template.columns or RELATIVE_MIDPOINT_DISTANCE_COL not in template.columns:
         raise KeyError(
             f"template must contain '{RELATIVE_DISTANCE_COL}' and '{RELATIVE_MIDPOINT_DISTANCE_COL}'."
@@ -622,8 +626,7 @@ def generate_kinematic_launch_profile(
     df["stop_name"] = stop_name
 
     df = df.sort_values(ABSOLUTE_DISTANCE_COL).reset_index(drop=True)
-
-    return df[
+    df = df[
         [
             "stop_id",
             "stop_name",
@@ -645,6 +648,12 @@ def generate_kinematic_launch_profile(
             ELEVATION_COL,
         ]
     ]
+    df.attrs["effective_before_m"] = float(effective_before_m)
+    df.attrs["effective_after_m"] = float(effective_after_m)
+    df.attrs["effective_window_m"] = float(effective_window_m)
+    df.attrs["requested_before_m"] = float(dist_before_m)
+    df.attrs["requested_after_m"] = float(dist_after_m)
+    return df
 
 
 # ==========================================================

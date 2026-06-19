@@ -47,10 +47,20 @@ class PlotConfig:
 # ==========================================================
 METRIC_LABELS: Dict[str, str] = {
     "CO2eq_g": "CO2eq emissions (g)",
+    "CO2eq_g/m": "CO2eq emissions (g/m)",
+    "CO2eq_g/mi": "CO2eq emissions (g/mi)",
     "CO2_g": "CO$_2$ emissions (g)",
+    "CO2_g/m": "CO$_2$ emissions (g/m)",
+    "CO2_g/mi": "CO$_2$ emissions (g/mi)",
     "CO_g": "CO emissions (g)",
+    "CO_g/m": "CO emissions (g/m)",
+    "CO_g/mi": "CO emissions (g/mi)",
     "NOx_g": "NOx emissions (g)",
+    "NOx_g/m": "NOx emissions (g/m)",
+    "NOx_g/mi": "NOx emissions (g/mi)",
     "THC_g": "THC emissions (g)",
+    "THC_g/m": "THC emissions (g/m)",
+    "THC_g/mi": "THC emissions (g/mi)",
     "PM_EC_g": "Particulate matter (EC) (g)",
     "PM_OC_g": "Particulate matter (OC) (g)",
 }
@@ -739,6 +749,5 @@ def plot_absolute_by_stop_in_blocks(
         safe_save_plot(fig, output_png)
     else:
         plt.show()
-
 
 

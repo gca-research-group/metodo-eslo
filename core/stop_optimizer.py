@@ -320,18 +320,7 @@ def _objective_from_emissions(emis: Dict[str, Any], cfg: Dict[str, Any]) -> floa
             v = float(emis[k_gpm])
             if math.isfinite(v):
                 return v
-
-        dist_m: Optional[float] = None
-        if "distance_m" in emis:
-            try:
-                dist_m = float(emis["distance_m"])
-            except Exception:
-                dist_m = None
-        if dist_m is None or dist_m <= 1e-12:
-            dist_m = float(emis.get("__dist_m__", 0.0))
-        if dist_m is None or dist_m <= 1e-12:
-            return float("inf")
-        return g / dist_m
+        return float("inf")
 
     # Compatibility path for the legacy miles-based objective, kept only when explicitly requested.
     dist_mi: Optional[float] = None
@@ -780,6 +769,12 @@ def build_stop_results_dataframe(
     obj_key = str(cfg.get("CO2EQ_KEY", "CO2eq_g"))
     obj_mode = str(cfg.get("OBJ_MODE", "g_per_m")).strip().lower()
 
+    # Use the same quantity for both baseline and optimized comparisons.
+    # If the objective is g_per_m, compare the normalized per-distance metric directly.
+    compare_key = obj_key
+    if obj_mode == "g_per_m":
+        compare_key = obj_key.replace("_g", "_g/m") if obj_key.endswith("_g") else f"{obj_key}_g/m"
+
     rows = []
     for p, s_opt in zip(stops, best_sol):
         name = str(p.get("name", ""))
@@ -805,10 +800,11 @@ def build_stop_results_dataframe(
             stop_id=int(p.get("id", 0)), stop_name=name, cache=emis_cache
         )
 
-        v0 = float(e0.get(obj_key, float("nan"))) if not e0.get("__invalid__", False) else float("nan")
-        v1 = float(e1.get(obj_key, float("nan"))) if not e1.get("__invalid__", False) else float("nan")
+        # Compare the same metric for baseline and optimized scenarios.
+        v0 = float(e0.get(compare_key, float("nan"))) if not e0.get("__invalid__", False) else float("nan")
+        v1 = float(e1.get(compare_key, float("nan"))) if not e1.get("__invalid__", False) else float("nan")
 
-        # This is the actual objective minimized by dynamic programming.
+        # Also keep the raw objective values for transparency.
         obj0 = _objective_from_emissions(e0, cfg) if not e0.get("__invalid__", False) else float("nan")
         obj1 = _objective_from_emissions(e1, cfg) if not e1.get("__invalid__", False) else float("nan")
 
@@ -832,14 +828,19 @@ def build_stop_results_dataframe(
             "OBJ_base": obj0,
             "OBJ_opt": obj1,
             "OBJ_delta": (obj1 - obj0) if (math.isfinite(obj0) and math.isfinite(obj1)) else float("nan"),
+            "OBJ_pct": (
+                0.0 if (math.isfinite(obj0) and abs(obj0) <= 1e-12) else
+                (100.0 * ((obj1 - obj0) / obj0) if (math.isfinite(obj0) and math.isfinite(obj1)) else float("nan"))
+            ),
 
-            f"{obj_key}_base": v0,
-            f"{obj_key}_opt": v1,
-            f"{obj_key}_delta": (v1 - v0) if (math.isfinite(v0) and math.isfinite(v1)) else float("nan"),
-            f"{obj_key}_pct": (
+            f"{compare_key}_base": v0,
+            f"{compare_key}_opt": v1,
+            f"{compare_key}_delta": (v1 - v0) if (math.isfinite(v0) and math.isfinite(v1)) else float("nan"),
+            f"{compare_key}_pct": (
                 0.0 if (math.isfinite(v0) and abs(v0) <= 1e-12) else
                 (100.0 * ((v1 - v0) / v0) if (math.isfinite(v0) and math.isfinite(v1)) else float("nan"))
             ),
+            "ComparisonMetric": compare_key,
         })
 
     return pd.DataFrame(rows)
@@ -866,21 +867,19 @@ def _stop_status_fields(s0: float, s1: float) -> Dict[str, Any]:
 
 
 def _extract_gmi_metric_keys(emissions: Dict[str, Any]) -> List[str]:
+    """Return only canonical per-distance metrics expressed as g/m and g/mi."""
     metric_keys = []
     for key in emissions:
         if not isinstance(key, str) or key.startswith("__"):
             continue
-        if key.endswith("gmi"):
+        if key.endswith("/m"):
             metric_keys.append(key)
         elif key.endswith("/mi"):
-            canonical = key.replace("/mi", "gmi")
-            if canonical in emissions:
-                continue
             metric_keys.append(key)
     return sorted(metric_keys)
 
 
-def build_stop_emissions_gmi_dataframe(
+def build_stop_emissions_dataframe(
     stops: List[Dict[str, Any]],
     best_sol: List[float],
     geometry: Dict[str, Any],
@@ -891,7 +890,7 @@ def build_stop_emissions_gmi_dataframe(
     emis_cache: Optional[Dict[Tuple[Any, float, float], Dict[str, Any]]] = None,
     metrics: Optional[List[str]] = None,
 ) -> pd.DataFrame:
-    """Build a per-stop comparison table containing only g/mi emissions metrics."""
+    """Build a per-stop comparison table with g/m and g/mi metrics."""
     rows = []
     metric_keys = list(metrics) if metrics is not None else None
 
@@ -925,21 +924,26 @@ def build_stop_emissions_gmi_dataframe(
             metric_keys = _extract_gmi_metric_keys({**e0, **e1})
 
         row = {
+            "StopID": int(p.get("id", -1)),
             "Name": name,
-            **_stop_status_fields(s0, s1),
             "OriginalDistance_m": s0,
             "OptimizedDistance_m": s1,
+
+            "BaseWindow_m": float(e0.get("__dist_m__", float("nan"))),
+            "OptWindow_m": float(e1.get("__dist_m__", float("nan"))),
+
+            **_stop_status_fields(s0, s1),
         }
 
         for metric in metric_keys:
             v0 = float(e0.get(metric, float("nan"))) if not e0.get("__invalid__", False) else float("nan")
             v1 = float(e1.get(metric, float("nan"))) if not e1.get("__invalid__", False) else float("nan")
-            delta = (v1 - v0) if (math.isfinite(v0) and math.isfinite(v1)) else float("nan")
 
             row[f"{metric}_base"] = v0
             row[f"{metric}_opt"] = v1
-            row[f"{metric}_delta"] = delta
-            row[f"{metric}_pct"] = _safe_pct_change(delta, v0)
+            if metric.endswith("/mi"):
+                delta = (v1 - v0) if (math.isfinite(v0) and math.isfinite(v1)) else float("nan")
+                row[f"{metric}_pct"] = _safe_pct_change(delta, v0)
 
         rows.append(row)
 
@@ -950,6 +954,3 @@ def export_stop_results_csv(df_resultado: pd.DataFrame, caminho_csv: str) -> Non
     """Export the per-stop results table to CSV."""
     os.makedirs(os.path.dirname(caminho_csv), exist_ok=True)
     df_resultado.to_csv(caminho_csv, index=False)
-
-
-

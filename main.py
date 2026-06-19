@@ -33,7 +33,7 @@ from core.visualization import (
 )
 from core.stop_optimizer import (
     _effective_window,
-    build_stop_emissions_gmi_dataframe,
+    build_stop_emissions_dataframe,
     export_stop_results_csv,
     extract_stops,
     build_stop_results_dataframe,
@@ -365,6 +365,31 @@ def build_operation_data_stop_dataframe(emissions: Dict[str, Any]) -> pd.DataFra
         "Energy_kJ": float(emissions.get("ENERGY_kJ", float("nan"))),
     }
     return pd.DataFrame([row])
+def _resolve_plot_metric(df_stop_results: pd.DataFrame, cfg: Dict[str, Any]) -> str:
+    """Return the plotting metric available in the per-distance stop results table."""
+    metric = str(cfg.get("CO2EQ_KEY", "CO2eq_g")).strip()
+
+    if df_stop_results is None:
+        return metric
+
+    preferred_metrics: List[str] = []
+    if metric.endswith("_g"):
+        preferred_metrics.extend(
+            [
+                metric.replace("_g", "_g/m"),
+                metric.replace("_g", "_gpm"),
+                metric,
+            ]
+        )
+    else:
+        preferred_metrics.append(metric)
+
+    for candidate in preferred_metrics:
+        if f"{candidate}_base" in df_stop_results.columns:
+            return candidate
+
+    return preferred_metrics[0] if preferred_metrics else metric
+
 
 
 def _ordered_pollutant_keys(emissions: Dict[str, Any]) -> List[str]:
@@ -410,62 +435,6 @@ def build_emission_stop_dataframe(emissions: Dict[str, Any]) -> pd.DataFrame:
 
     return pd.DataFrame(rows, columns=["Pollutant", "g_per_h", "g_per_m", "g_per_mi", "g_window"])
 
-def build_stop_pollutant_comparison_dataframe(
-    stops: List[Dict[str, Any]],
-    emission_original_dir: str,
-    emission_opt_dir: str,
-) -> pd.DataFrame:
-
-    rows = []
-
-    for stop in stops:
-        stop_id = int(stop["id"])
-        stop_label = str(stop.get("name", f"Stop_{stop_id + 1}"))
-
-        base_csv = os.path.join(
-            emission_original_dir,
-            f"emission_stop{stop_id + 1}.csv",
-        )
-        opt_csv = os.path.join(
-            emission_opt_dir,
-            f"emission_stop{stop_id + 1}.csv",
-        )
-
-        if not os.path.exists(base_csv) or not os.path.exists(opt_csv):
-            continue
-
-        df_base = pd.read_csv(base_csv)
-        df_opt = pd.read_csv(opt_csv)
-
-        df_merge = pd.merge(
-            df_base[["Pollutant", "g_per_mi"]].rename(
-                columns={"g_per_mi": "Original"}
-            ),
-            df_opt[["Pollutant", "g_per_mi"]].rename(
-                columns={"g_per_mi": "Optimized"}
-            ),
-            on="Pollutant",
-            how="outer",
-        )
-
-        row = {"Stop": stop_label}
-
-        for _, r in df_merge.iterrows():
-
-            pol = str(r["Pollutant"])
-
-            original = pd.to_numeric(r["Original"], errors="coerce")
-            optimized = pd.to_numeric(r["Optimized"], errors="coerce")
-
-            delta = optimized - original
-
-            row[f"{pol}_Original"] = original
-            row[f"{pol}_Optimized"] = optimized
-            row[f"{pol}_Delta"] = delta
-
-        rows.append(row)
-
-    return pd.DataFrame(rows)
 
 def _build_stop_points_dataframe(stops: List[Dict[str, Any]], geometry: Dict[str, Any], positions: List[float]) -> pd.DataFrame:
     # [1] Map discrete stop positions back to route coordinates.
@@ -656,11 +625,10 @@ def export_moves_for_stops(
     """Export MOVES input files for each baseline and optimized stop position."""
     dist_after_export = float(cfg.get("DIST_AFTER_M", 100.0))
     pol_process_ids = [101, 201, 301, 601, 9101]
-    s_min = float(geometry["s_min"])
     s_max = float(geometry["s_max"])
 
-    def has_full_forward_window(s_center: float) -> bool:
-        return (s_min - 1e-9) <= s_center <= (s_max - dist_after_export + 1e-9)
+    def available_forward_window_m(s_center: float) -> float:
+        return max(0.0, min(dist_after_export, s_max - float(s_center)))
 
     for stop, s_opt in zip(stops, best_sol):
         stop_id = int(stop["id"])
@@ -671,9 +639,10 @@ def export_moves_for_stops(
         }
 
         for variant, s_center in positions.items():
-            if not has_full_forward_window(s_center):
+            forward_window_m = available_forward_window_m(s_center)
+            if forward_window_m <= 1e-9:
                 logging.warning(
-                    "MOVES validation: skipping stop_id=%s %s (s=%.3f) because the domain does not provide 100 m ahead.",
+                    "MOVES validation: skipping stop_id=%s %s (s=%.3f) because the domain does not provide any forward distance.",
                     stop_id,
                     variant.upper(),
                     s_center,
@@ -686,7 +655,7 @@ def export_moves_for_stops(
                 template=template,
                 cfg=cfg,
                 dist_before_m=0.0,
-                dist_after_m=dist_after_export,
+                dist_after_m=forward_window_m,
                 stop_id=stop_id,
                 stop_name=stop_name,
             )
@@ -707,7 +676,10 @@ def export_moves_for_stops(
                 pol_process_ids=pol_process_ids,
             )
 
-    logging.info("Per-stop MOVES export completed (baseline and optimized, 100 m forward-only).")
+    logging.info(
+        "Per-stop MOVES export completed (baseline and optimized, using up to %.1f m forward and clipping to the available distance).",
+        dist_after_export,
+    )
 
 
 def export_audit_kinematic_profiles(
@@ -743,7 +715,7 @@ def export_audit_kinematic_profiles(
 def export_plots(
     df_profile: pd.DataFrame,
     df_stops_opt: pd.DataFrame,
-    df_stop_results: pd.DataFrame,
+    df_stop_results_gm: pd.DataFrame,
     altitude_fn,
     cfg: Dict[str, Any],
     track_elevation_dir: str,
@@ -795,16 +767,16 @@ def export_plots(
                 index=False,
             )
 
-    metric = str(cfg.get("CO2EQ_KEY", "CO2eq_g"))
+    metric = _resolve_plot_metric(df_stop_results_gm, cfg)
     try:
-        df_global = build_global_dataframe(df_stop_results, metrics=[metric])
+        df_global = build_global_dataframe(df_stop_results_gm, metrics=[metric])
         plot_global_comparison(
             df_global,
             metric=metric,
             output_png=os.path.join(optimization_results_dir, "global_comparison.svg"),
         )
         plot_absolute_by_stop_in_blocks(
-            df_stop_results,
+            df_stop_results_gm,
             metric=metric,
             output_png=os.path.join(optimization_results_dir, "absolute_by_stop.svg"),
         )
@@ -901,6 +873,19 @@ def run_emissions_pipeline_for_profile(
         emis_cache=emis_cache,
     )
 
+    df_stop_results_gm = build_stop_emissions_dataframe(
+        stops=stops,
+        best_sol=best_sol,
+        geometry=geometry,
+        template=template,
+        rates_pack=rates_pack,
+        cfg=cfg,
+        emis_cache=emis_cache,
+    )
+    export_stop_results_csv(
+        df_stop_results_gm,
+        os.path.join(path_map["optimization_results_dir"], "stop_results_gm.csv"),
+    )
 
     export_moves_for_stops(
         stops=stops,
@@ -919,24 +904,11 @@ def run_emissions_pipeline_for_profile(
         source_type_id=42,
     )
 
-    df_pollutant_comparison = build_stop_pollutant_comparison_dataframe(
-        stops=stops,
-        emission_original_dir=path_map["emission_original_dir"],
-        emission_opt_dir=path_map["emission_opt_dir"],
-    )
-
-    df_pollutant_comparison.to_csv(
-        os.path.join(
-            path_map["optimization_results_dir"],
-            "stop_pollutant_comparison.csv"
-        ),
-        index=False,
-    )
 
     export_plots(
         df_profile,
         df_stops_opt,
-        df_stop_results,
+        df_stop_results_gm,
         altitude_fn,
         cfg,
         path_map["track_elevation_dir"],
@@ -944,7 +916,72 @@ def run_emissions_pipeline_for_profile(
         df_gps=df_gps,
         df_contours=df_contours,
     )
+def export_global_resume(base_output_dir: str, profile_type: str) -> None:
+    rows = []
 
+    for entry in os.scandir(base_output_dir):
+        if not entry.is_dir():
+            continue
+
+        csv_path = os.path.join(
+            entry.path,
+            profile_type,
+            "optimization_results",
+            "stop_results_gm.csv",
+        )
+
+        if not os.path.exists(csv_path):
+            continue
+
+        df = pd.read_csv(csv_path)
+
+        df.insert(0, "Line", entry.name)
+
+        rows.append(df)
+
+    if not rows:
+        return
+
+    df_all = pd.concat(rows, ignore_index=True)
+
+    fixed_cols = [
+        "Line",
+        "StopID",
+        "OriginalDistance_m",
+        "OptimizedDistance_m",
+        "OptimizationStatus",
+    ]
+
+    pollutant_cols = [
+        c
+        for c in df_all.columns
+        if (
+            (
+                c.endswith("_base")
+                or c.endswith("_opt")
+                or (c.endswith("_pct") and "/mi_" in c)
+            )
+            and ("/m_" in c or "/mi_" in c)
+        )
+    ]
+
+    keep_cols = [c for c in fixed_cols if c in df_all.columns]
+    keep_cols.extend(
+        [c for c in pollutant_cols if c not in keep_cols]
+    )
+
+    df_all = df_all[keep_cols]
+
+    output_name = (
+        "resume_kml.csv"
+        if profile_type == "kml_emission"
+        else "resume_contour.csv"
+    )
+
+    df_all.to_csv(
+        os.path.join(base_output_dir, output_name),
+        index=False,
+    )
 
 def run_pipeline_for_route(path_map: Dict[str, str]) -> None:
     """Run the full end-to-end optimization and reporting workflow for one route."""
@@ -1079,6 +1116,9 @@ def main() -> None:
         failure_summary = ", ".join(f"{route_name}: {error}" for route_name, error in failures)
         raise RuntimeError(f"{len(failures)} route(s) failed during processing: {failure_summary}")
 
+    export_global_resume(base_path_map["output_root_dir"], "kml_emission")
+    export_global_resume(base_path_map["output_root_dir"], "contour_emission")
+
     logging.info(
         "Algorithm finished successfully. %d route(s)/line(s) processed. Outputs available in %s",
         total_routes,
@@ -1089,4 +1129,3 @@ def main() -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
     main()
-
