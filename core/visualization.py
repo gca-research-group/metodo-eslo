@@ -13,6 +13,7 @@ from matplotlib.ticker import MaxNLocator
 
 import numpy as np
 import pandas as pd
+from scipy.stats import shapiro, ttest_rel, wilcoxon
 
 from core.track_elevation import CUMULATIVE_DISTANCE_COL, ELEVATION_COL, NAME_COL, SMOOTHED_ELEVATION_COL
 
@@ -130,6 +131,33 @@ def _build_bus_stop_labels(count: int) -> List[str]:
 def _uses_portuguese_stop_labels(values: pd.Series | List[str] | np.ndarray) -> bool:
     series = pd.Series(values, copy=False)
     return series.astype(str).str.contains("Parada", case=False, na=False).any()
+
+def bootstrap_ci(data: np.ndarray, n_boot: int = 1000, ci: float = 0.95) -> tuple[float, float]:
+    """
+    Calcula o Intervalo de Confiança (IC) para a média dos dados usando Bootstrap.
+    
+    Remove valores NaN automaticamente antes do cálculo.
+    """
+    # Remove NaNs para evitar que o bootstrap propague blocos vazios
+    clean_data = data[~np.isnan(data)]
+    
+    if len(clean_data) <= 1:
+        return np.nan, np.nan
+        
+    # Gera as reamostragens (com reposição) e calcula a média de cada uma
+    boot_means = np.empty(n_boot)
+    for i in range(n_boot):
+        boot_sample = np.random.choice(clean_data, size=len(clean_data), replace=True)
+        boot_means[i] = np.mean(boot_sample)
+        
+    # Calcula os percentis baseados no nível de confiança (ex: 95% -> 2.5% e 97.5%)
+    low_percentile = (1 - ci) / 2 * 100
+    high_percentile = (1 + ci) / 2 * 100
+    
+    ci_low = float(np.percentile(boot_means, low_percentile))
+    ci_high = float(np.percentile(boot_means, high_percentile))
+    
+    return ci_low, ci_high
 
 
 # ==========================================================
@@ -452,13 +480,82 @@ def _build_common_distance_grid(
     return np.linspace(lo, hi, int(samples))
 
 
-def _compute_error_metrics(values_ref: np.ndarray, values_cmp: np.ndarray) -> Dict[str, float]:
-    abs_err = np.abs(np.asarray(values_ref, dtype=float) - np.asarray(values_cmp, dtype=float))
+def _compute_error_metrics(a: np.ndarray, b: np.ndarray) -> dict:
+    """Calcula métricas de erro tradicionais e estatísticas avançadas entre dois perfis."""
+    n = len(a)
+    diff = a - b
+    abs_diff = np.abs(diff)
+    
+    # Métricas tradicionais
+    rmse = np.sqrt(np.mean(diff**2))
+    mae = np.mean(abs_diff)
+    maxae = np.max(abs_diff)
+    std_abs = np.std(abs_diff, ddof=1) if n > 1 else np.nan
+
+    # Coeficiente de Variação (CV) e Homogeneidade
+    if pd.notna(std_abs) and mae > 0:
+        cv_abs = (std_abs / mae) * 100
+        homogeneity = "Homogeneo (CV < 30%)" if cv_abs < 30 else "Heterogeneo (CV >= 30%)"
+    else:
+        cv_abs = np.nan
+        homogeneity = "N/A"
+
+    # Teste de Normalidade (Shapiro-Wilk)
+    if n >= 3 and not np.all(diff == diff[0]):
+        shapiro_stat, shapiro_p = shapiro(diff)
+    else:
+        shapiro_stat = np.nan
+        shapiro_p = np.nan
+
+    # Testes Hipotéticos (Pareado ou Wilcoxon)
+    stat = np.nan
+    p_value = np.nan
+    test_name = "N/A"
+
+    if n >= 3:
+        if pd.notna(shapiro_p) and shapiro_p >= 0.05:
+            test_name = "Paired t-test"
+            try:
+                # Usando nan_policy se houver nans
+                ttest_res = ttest_rel(a, b, nan_policy="omit")
+                stat, p_value = ttest_res.statistic, ttest_res.pvalue
+            except:
+                pass
+        else:
+            if not np.all(diff == 0):
+                test_name = "Wilcoxon"
+                try:
+                    wilc_res = wilcoxon(a, b)
+                    stat, p_value = wilc_res.statistic, wilc_res.pvalue
+                except:
+                    test_name = "Wilcoxon (Failed)"
+            else:
+                test_name = "No variance (All diffs are 0)"
+
+    # Intervalo de Confiança Bootstrap
+    if n > 1:
+        try:
+            # Substitua pela sua implementação real do bootstrap_ci
+            ci_low, ci_high = bootstrap_ci(diff) 
+        except:
+            ci_low, ci_high = np.nan, np.nan
+    else:
+        ci_low, ci_high = np.nan, np.nan
+
     return {
-        "RMSE": float(np.sqrt(np.mean(abs_err**2))),
-        "MAE": float(np.mean(abs_err)),
-        "MaxAE": float(np.max(abs_err)),
-        "STD": float(np.std(abs_err)),
+        "RMSE": rmse,
+        "MAE": mae,
+        "MaxAE": maxae,
+        "STD": std_abs,
+        "CV_Abs_Error_Pct": cv_abs,
+        "Homogeneity": homogeneity,
+        "Shapiro_W": shapiro_stat,
+        "Shapiro_p": shapiro_p,
+        "Test": test_name,
+        "Statistic": stat,
+        "p_value": p_value,
+        "CI95_Low": ci_low,
+        "CI95_High": ci_high
     }
 
 
@@ -524,24 +621,26 @@ def build_reference_profile_comparison_metrics(
         left_alt = np.interp(grid, left[col_s].to_numpy(dtype=float), left.iloc[:, 1].to_numpy(dtype=float))
         right_alt = np.interp(grid, right[col_s].to_numpy(dtype=float), right.iloc[:, 1].to_numpy(dtype=float))
 
+        # Calcula métricas estendidas para Altitude e Angulo
         alt_metrics = _compute_error_metrics(left_alt, right_alt)
         left_theta = _compute_theta_deg_from_profile(grid, left_alt)
         right_theta = _compute_theta_deg_from_profile(grid, right_alt)
         theta_metrics = _compute_error_metrics(left_theta, right_theta)
 
-        rows.append(
-            {
-                "Comparison": label,
-                "RMSE (m)": alt_metrics["RMSE"],
-                "MAE (m)": alt_metrics["MAE"],
-                "MaxAE (m)": alt_metrics["MaxAE"],
-                "STD (m)": alt_metrics["STD"],
-                "RMSE (deg)": theta_metrics["RMSE"],
-                "MAE (deg)": theta_metrics["MAE"],
-                "MaxAE (deg)": theta_metrics["MaxAE"],
-                "STD (deg)": theta_metrics["STD"],
-            }
-        )
+        # Monta a linha com o sufixo da unidade (m para altitude, deg para ângulo)
+        row = {"Comparison": label}
+        
+        # Lista de todas as chaves geradas pela nova função auxiliar
+        metric_keys = [
+            "RMSE", "MAE", "MaxAE", "STD", "CV_Abs_Error_Pct", "Homogeneity",
+            "Shapiro_W", "Shapiro_p", "Test", "Statistic", "p_value", "CI95_Low", "CI95_High"
+        ]
+        
+        for key in metric_keys:
+            row[f"{key} (m)"] = alt_metrics[key]
+            row[f"{key} (deg)"] = theta_metrics[key]
+
+        rows.append(row)
 
     return pd.DataFrame(rows)
 
@@ -622,7 +721,7 @@ def plot_global_comparison(
             label,
             ha="center",
             va="bottom",
-            fontsize=9,
+            fontsize=17,
         )
 
     ax.text(
@@ -632,7 +731,7 @@ def plot_global_comparison(
         transform=ax.transAxes,
         ha="center",
         va="top",
-        fontsize=10,
+        fontsize=17,
         bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "alpha": 0.85, "edgecolor": "#CCCCCC"},
     )
     ax.set_ylim(0.0, y_max + 4.0 * y_pad)
@@ -702,7 +801,7 @@ def plot_absolute_by_stop_in_blocks(
 
     # [2] Label stops by displayed order instead of source naming.
     ax.set_yticks(y)
-    ax.set_yticklabels([f"{stop_prefix} {idx}" for idx in range(1, n + 1)], fontsize=12)
+    ax.set_yticklabels([f"{stop_prefix} {idx}" for idx in range(1, n + 1)], fontsize=15)
     ax.invert_yaxis()
 
     plot_title = None
@@ -749,5 +848,4 @@ def plot_absolute_by_stop_in_blocks(
         safe_save_plot(fig, output_png)
     else:
         plt.show()
-
 

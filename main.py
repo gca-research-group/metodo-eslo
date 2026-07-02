@@ -830,15 +830,33 @@ def run_emissions_pipeline_for_profile(
         cfg.get("OBJ_MODE", "g_per_m"),
     )
 
-    df_stops_original = _build_stop_points_dataframe(stops, geometry, [float(stop["s0"]) for stop in stops])
-    df_stops_opt = _build_stop_points_dataframe(stops, geometry, best_sol)
-    df_stops_opt.to_csv(os.path.join(path_map["optimization_results_dir"], "optimized_stops_dp.csv"), index=False)
-    export_altimetric_profile_dxf(
-        df_profile,
-        df_stops_original,
-        path_map["dxf_output_path"],
-        profile_layer="PROFILE_ORIGINAL",
-        stop_layer="STOPS_ORIGINAL",
+    df_stops_original = _build_stop_points_dataframe(
+    stops,
+    geometry,
+    [float(stop["s0"]) for stop in stops]
+)
+
+    df_stops_opt = _build_stop_points_dataframe(
+        stops,
+        geometry,
+        best_sol
+    )
+
+    # Distância da parada original
+    df_stops_opt["OriginalStopDistance_m"] = df_stops_original["StopDistance_m"]
+
+    # Deslocamento em relação à posição original (m)
+    df_stops_opt["StopShift_m"] = (
+        df_stops_opt["StopDistance_m"]
+        - df_stops_opt["OriginalStopDistance_m"]
+    )
+
+    df_stops_opt.to_csv(
+        os.path.join(
+            path_map["optimization_results_dir"],
+            "optimized_stops_dp.csv"
+        ),
+        index=False,
     )
     export_altimetric_profile_dxf(
         df_profile,
