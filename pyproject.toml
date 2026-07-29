@@ -3,7 +3,7 @@ name = "pesquisanovo"
 version = "0.1.0"
 description = ""
 authors = [
-    {name = "Luciana Machado Cardoso",email = "luciana.c@sou.unijui.edu.br"}
+
 ]
 license = {text = "MIT"}
 readme = "README.md"
