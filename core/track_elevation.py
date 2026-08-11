@@ -564,23 +564,24 @@ def smooth_altitudes(
         window_length,
         len(z_uniform) if len(z_uniform) % 2 == 1 else len(z_uniform) - 1,
     )
+
+    z_limited = _apply_global_grade_limit(
+        s_uniform,
+        z_uniform,
+        float(max_grade),
+        passes=2,
+    )
     if window_length < 3:
-        z_smoothed = z_uniform.copy()
+        z_smoothed = z_limited.copy()
     else:
         z_smoothed = savgol_filter(
-            z_uniform,
+            z_limited,
             window_length,
             polyorder,
             mode="interp",
         )
 
-    z_limited = _apply_global_grade_limit(
-        s_uniform,
-        z_smoothed,
-        float(max_grade),
-        passes=2,
-    )
-    z_back = PchipInterpolator(s_uniform, z_limited, extrapolate=False)(s)
+    z_back = PchipInterpolator(s_uniform, z_smoothed, extrapolate=False)(s)
 
     df2[col_output] = z_back.astype(float)
     return df2
