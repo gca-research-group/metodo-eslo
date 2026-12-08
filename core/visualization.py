@@ -715,6 +715,19 @@ def plot_global_comparison(
     if rows.empty:
         raise ValueError("No metrics were found.")
 
+    microgram_metrics = {
+        "PM2.5_g/m",
+    }
+    microgram_rows = rows["metric"].isin(microgram_metrics)
+    if microgram_rows.any():
+        scale_columns = ["total_base", "total_opt"]
+        if "delta" in rows.columns:
+            scale_columns.append("delta")
+        rows.loc[microgram_rows, scale_columns] *= 1_000_000
+        rows.loc[microgram_rows, "label"] = rows.loc[
+            microgram_rows, "label"
+        ].str.replace("(g/m)", "(µg/m)", regex=False)
+
     n = len(rows)
 
     ncols = 1 if n == 1 else 2
@@ -770,6 +783,8 @@ def plot_global_comparison(
                 float(row["pct"])
                 if "pct" in row else _safe_pct(delta, b)
             )
+            value_precision = 6 if max(abs(b), abs(o)) < 1 else 2
+            value_format = f",.{value_precision}f"
 
             bars = ax.bar(
                 ["Original", "Otimizado"],
@@ -806,7 +821,7 @@ def plot_global_comparison(
                 inside = y_max > 0 and value >= 0.15 * y_max
 
                 ax.annotate(
-                    f"{value:,.2f}",
+                    format(value, value_format),
                     xy=(
                         bar.get_x() + bar.get_width() / 2,
                         bar.get_height(),
@@ -821,7 +836,7 @@ def plot_global_comparison(
             ax.text(
                 0.5,
                 0.98,
-                f"{delta:,.2f} ({_format_pct_label(pct)})",
+                f"{format(delta, value_format)} ({_format_pct_label(pct)})",
                 transform=ax.transAxes,
                 ha="center",
                 va="top",
