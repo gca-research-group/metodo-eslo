@@ -470,9 +470,6 @@ def _optimize_dp_co2eq_stage(
     if not stops:
         return [], 0.0
 
-    alpha = float(cfg["ALPHA_LOCAL"])
-    lam = float(cfg["LAMBDA_LOCAL"])
-    eps = 1e-12
     cfg_stage = {**cfg, "STEP_PARADAS": float(step)}
 
     n = len(stops)
@@ -521,7 +518,7 @@ def _optimize_dp_co2eq_stage(
     dp_prev = [INF] * len(S[0])
     pred: List[List[Optional[int]]] = [[None] * len(S[i]) for i in range(n)]
 
-    def _penalized_cost(i: int, s: float) -> float:
+    def _candidate_cost(i: int, s: float) -> float:
         p = stops[i]
         emis = emissions_from_stop(
             s, geometry, template, rates_pack, cfg_stage,
@@ -536,17 +533,11 @@ def _optimize_dp_co2eq_stage(
         if not math.isfinite(c):
             return INF
 
-        cb = c_base[i]
-        if (not math.isfinite(cb)) or cb <= eps:
-            return float(c)
-
-        excess_ratio = max(0.0, (float(c) / cb) - (1.0 + alpha))
-        penalized_cost = float(c) + lam * excess_ratio * cb
-        return float(penalized_cost)
+        return float(c)
 
     # Initialize the first stop layer.
     for k, s in enumerate(S[0]):
-        dp_prev[k] = _penalized_cost(0, float(s))
+        dp_prev[k] = _candidate_cost(0, float(s))
         pred[0][k] = None
 
     # Process the remaining stop layers.
@@ -579,11 +570,11 @@ def _optimize_dp_co2eq_stage(
             if not math.isfinite(base):
                 continue
 
-            cpen = _penalized_cost(i, float(s))
-            if not math.isfinite(cpen):
+            candidate_cost = _candidate_cost(i, float(s))
+            if not math.isfinite(candidate_cost):
                 continue
 
-            dp_cur[k] = base + cpen
+            dp_cur[k] = base + candidate_cost
             pred[i][k] = prefix_arg[j_star]
 
         dp_prev = dp_cur

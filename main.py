@@ -276,8 +276,10 @@ def _resolve_existing_input_path_recursive(input_dir: str, filenames: List[str])
     )
 
 
-def load_moves_banks(input_data_dir: str) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Load the three MOVES reference tables used by the emissions model."""
+def load_moves_banks(
+    input_data_dir: str,
+) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Load the MOVES reference tables used by the emissions model."""
     bank_i_path = os.getenv("MOVES_BANK_I") or os.getenv("MOVES_BANCO_I")
     if not bank_i_path:
         bank_i_path = _resolve_existing_input_path_recursive(
@@ -299,7 +301,27 @@ def load_moves_banks(input_data_dir: str) -> Tuple[pd.DataFrame, pd.DataFrame, p
             ["bank3_adjustment_rate.csv", "bank3_adjustment_rate.csv.csv"],
         )
 
-    return pd.read_csv(bank_i_path), pd.read_csv(bank_ii_path), pd.read_csv(bank_iii_path)
+    bank_iv_path = os.getenv("MOVES_BANK_IV") or os.getenv("MOVES_BANCO_IV")
+    if not bank_iv_path:
+        bank_iv_path = _resolve_existing_input_path_recursive(
+            input_data_dir,
+            ["bank4_elemental_carbon.csv", "bank4_elemental_carbon.csv.csv"],
+        )
+
+    bank_v_path = os.getenv("MOVES_BANK_V") or os.getenv("MOVES_BANCO_V")
+    if not bank_v_path:
+        bank_v_path = _resolve_existing_input_path_recursive(
+            input_data_dir,
+            ["bank5_non_elemental_carbon.csv", "bank5_non_elemental_carbon.csv.csv"],
+        )
+
+    return (
+        pd.read_csv(bank_i_path),
+        pd.read_csv(bank_ii_path),
+        pd.read_csv(bank_iii_path),
+        pd.read_csv(bank_iv_path, dtype={"sourceBinID": "string"}),
+        pd.read_csv(bank_v_path, dtype={"sourceBinID": "string"}),
+    )
 
 
 def build_config() -> Dict[str, Any]:
@@ -411,7 +433,9 @@ def _ordered_pollutant_keys(emissions: Dict[str, Any]) -> List[str]:
         "NOx_g",
         "THC_g",
         "NO2_g",
-        
+        "EC_g",
+        "NonECPM_g",
+        "PM2.5_g",
     ]
     ranked = [key for key in preferred_order if key in keys]
     ranked.extend(sorted(key for key in keys if key not in preferred_order))
@@ -423,6 +447,10 @@ def build_emission_stop_dataframe(emissions: Dict[str, Any]) -> pd.DataFrame:
     rows = []
     for key in _ordered_pollutant_keys(emissions):
         pollutant = key[:-2] if key.endswith("_g") else key
+        pollutant = {
+            "EC": "Carbono elementar",
+            "NonECPM": "Carbono não elementar",
+        }.get(pollutant, pollutant)
         rows.append(
             {
                 "Pollutant": pollutant,
@@ -624,7 +652,7 @@ def export_moves_for_stops(
 ) -> None:
     """Export MOVES input files for each baseline and optimized stop position."""
     dist_after_export = float(cfg.get("DIST_AFTER_M", 100.0))
-    pol_process_ids = [101, 201, 301, 601, 9101]
+    pol_process_ids = [101, 201, 301, 601, 9101, 11201, 11801]
     s_max = float(geometry["s_max"])
 
     def available_forward_window_m(s_center: float) -> float:
@@ -769,17 +797,43 @@ def export_plots(
 
     metric = _resolve_plot_metric(df_stop_results_gm, cfg)
     try:
-        df_global = build_global_dataframe(df_stop_results_gm, metrics=[metric])
-        plot_global_comparison(
-            df_global,
-            metric=metric,
-            output_png=os.path.join(optimization_results_dir, "global_comparison.svg"),
-        )
-        plot_absolute_by_stop_in_blocks(
-            df_stop_results_gm,
-            metric=metric,
-            output_png=os.path.join(optimization_results_dir, "absolute_by_stop.svg"),
-        )
+        requested_metrics = [
+            "CO2eq_g/m",
+            "CO2_g/m",
+            "CO_g/m",
+            "NOx_g/m",
+            "THC_g/m",
+            "CH4_g/m",
+            "N2O_g/m",
+            "NO2_g/m",
+            "PM2.5_g/m",
+        ]
+        all_metrics = [
+            candidate
+            for candidate in requested_metrics
+            if f"{candidate}_base" in df_stop_results_gm.columns
+            and f"{candidate}_opt" in df_stop_results_gm.columns
+        ]
+
+        if all_metrics:
+            df_global = build_global_dataframe(df_stop_results_gm, metrics=all_metrics)
+            plot_global_comparison(
+                df_global,
+                output_png=os.path.join(
+                    optimization_results_dir,
+                    "global_comparison_all_gases_g_per_m.svg",
+                ),
+            )
+            for candidate in all_metrics:
+                safe_name = candidate.replace("/", "_").replace("$", "").replace(" ", "_")
+                plot_absolute_by_stop_in_blocks(
+                    df_stop_results_gm,
+                    metric=candidate,
+                    output_png=os.path.join(
+                        optimization_results_dir,
+                        f"absolute_by_stop_{safe_name}.svg",
+                    ),
+                )
     except Exception as exc:
         logging.warning("Global plots failed (non-critical): %s", exc)
 
@@ -1019,7 +1073,7 @@ def run_pipeline_for_route(path_map: Dict[str, str]) -> None:
         contour_output_dir=path_map["track_elevation_dir"] if contour_csv_path is not None else None,
     )
 
-    bank_i, bank_ii, bank_iii = load_moves_banks(path_map["input_data_dir"])
+    bank_i, bank_ii, bank_iii, bank_iv, bank_v = load_moves_banks(path_map["input_data_dir"])
     cfg = build_config()
 
     logging.info(
@@ -1039,6 +1093,8 @@ def run_pipeline_for_route(path_map: Dict[str, str]) -> None:
         bancodepesquisaI_Nox_THC_CO=bank_i,
         bancodepesquisaII_energia_n2o=bank_ii,
         bancodepesquisaIII_taxadeajuste=bank_iii,
+        bancodepesquisaIV_carbono_elementar=bank_iv,
+        bancodepesquisaV_carbono_nao_elementar=bank_v,
         cfg=cfg,
         sourcebin_token="48",
         strict_unique_rates=True,

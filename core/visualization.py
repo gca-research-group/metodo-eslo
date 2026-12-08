@@ -62,6 +62,24 @@ METRIC_LABELS: Dict[str, str] = {
     "THC_g": "THC emissions (g)",
     "THC_g/m": "THC emissions (g/m)",
     "THC_g/mi": "THC emissions (g/mi)",
+    "CH4_g": "CH$_4$ emissions (g)",
+    "CH4_g/m": "CH$_4$ emissions (g/m)",
+    "CH4_g/mi": "CH$_4$ emissions (g/mi)",
+    "N2O_g": "N$_2$O emissions (g)",
+    "N2O_g/m": "N$_2$O emissions (g/m)",
+    "N2O_g/mi": "N$_2$O emissions (g/mi)",
+    "NO2_g": "NO$_2$ emissions (g)",
+    "NO2_g/m": "NO$_2$ emissions (g/m)",
+    "NO2_g/mi": "NO$_2$ emissions (g/mi)",
+    "EC_g": "Carbono elementar (EC) (g)",
+    "EC_g/m": "Carbono elementar (EC) (g/m)",
+    "EC_g/mi": "Carbono elementar (EC) (g/mi)",
+    "NonECPM_g": "Carbono não elementar (NonEC PM) (g)",
+    "NonECPM_g/m": "Carbono não elementar (NonEC PM) (g/m)",
+    "NonECPM_g/mi": "Carbono não elementar (NonEC PM) (g/mi)",
+    "PM2.5_g": "PM2.5 emissions (g)",
+    "PM2.5_g/m": "PM2.5 emissions (g/m)",
+    "PM2.5_g/mi": "PM2.5 emissions (g/mi)",
     "PM_EC_g": "Particulate matter (EC) (g)",
     "PM_OC_g": "Particulate matter (OC) (g)",
 }
@@ -677,7 +695,7 @@ def build_global_dataframe(
 def plot_global_comparison(
     df_global,
     *,
-    metric,
+    metric=None,
     output_png=None
 ):
 
@@ -687,60 +705,149 @@ def plot_global_comparison(
         "plot_global_comparison"
     )
 
-    row = df_global[df_global["metric"] == metric]
-    if row.empty:
-        raise ValueError(f"Metric {metric} was not found.")
+    if metric is None:
+        rows = df_global.copy()
+    else:
+        rows = df_global[df_global["metric"] == metric].copy()
 
-    b = float(row["total_base"].iloc[0])
-    o = float(row["total_opt"].iloc[0])
-    rot = str(row["label"].iloc[0])
-    delta = float(row["delta"].iloc[0]) if "delta" in row.columns else (o - b)
-    pct = float(row["pct"].iloc[0]) if "pct" in row.columns else _safe_pct(delta, b)
+    if rows.empty:
+        raise ValueError("No metrics were found.")
 
-    fig, ax = setup_plot_style((6, 4))
+    n = len(rows)
 
-    bars = ax.bar(
-        ["Baseline", "Optimized"],
-        [b, o],
-        color=["#9E9E9E", PlotConfig.COLORS["stops_opt"]],
-    )
-    ax.set_ylabel(rot)
-    ax.set_title(rot)
-    ax.grid(axis="y", alpha=PlotConfig.GRID_ALPHA)
+    ncols = 1 if n == 1 else 2
+    nrows = int(np.ceil(n / ncols))
 
-    y_max = float(max(b, o))
-    y_pad = 0.05 * y_max if y_max > 0 else 1.0
-    labels = [
-        f"{b:,.2f}\n0.0%",
-        f"{o:,.2f}\n{_format_pct_label(pct)}",
-    ]
-    for bar, label in zip(bars, labels):
-        ax.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            bar.get_height() + y_pad,
-            label,
-            ha="center",
-            va="bottom",
-            fontsize=17,
+    with plt.rc_context({
+        "font.family": PlotConfig.FONT_FAMILY,
+        "font.size": PlotConfig.FONT_SIZE,
+        "font.weight": "normal",
+
+        "axes.titlesize": PlotConfig.FONT_SIZE,
+        "axes.titleweight": "normal",
+        "axes.labelsize": PlotConfig.FONT_SIZE,
+        "axes.labelweight": "normal",
+
+        "xtick.labelsize": PlotConfig.FONT_SIZE,
+        "ytick.labelsize": PlotConfig.FONT_SIZE,
+
+        "legend.fontsize": PlotConfig.FONT_SIZE,
+        "legend.title_fontsize": PlotConfig.FONT_SIZE,
+
+        "figure.titlesize": PlotConfig.FONT_SIZE,
+        "figure.labelsize": PlotConfig.FONT_SIZE,
+
+        "mathtext.fontset": "custom",
+        "mathtext.rm": PlotConfig.FONT_FAMILY,
+
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
+    }):
+
+        fig, axes = plt.subplots(
+            nrows,
+            ncols,
+            figsize=(6 * ncols, 4.5 * nrows),
+            squeeze=False,
+            sharey=False,
         )
 
-    ax.text(
-        0.5,
-        0.97,
-        f"Delta: {delta:,.2f} ({_format_pct_label(pct)})",
-        transform=ax.transAxes,
-        ha="center",
-        va="top",
-        fontsize=17,
-        bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "alpha": 0.85, "edgecolor": "#CCCCCC"},
-    )
-    ax.set_ylim(0.0, y_max + 4.0 * y_pad)
+        for idx, (_, row) in enumerate(rows.iterrows()):
 
-    if output_png:
-        safe_save_plot(fig, output_png)
-    else:
-        plt.show()
+            ax = axes.flat[idx]
 
+            b = float(row["total_base"])
+            o = float(row["total_opt"])
+            rot = str(row["label"])
+
+            delta = (
+                float(row["delta"])
+                if "delta" in row else o - b
+            )
+
+            pct = (
+                float(row["pct"])
+                if "pct" in row else _safe_pct(delta, b)
+            )
+
+            bars = ax.bar(
+                ["Original", "Otimizado"],
+                [b, o],
+                color=[
+                    "#9E9E9E",
+                    PlotConfig.COLORS["stops_opt"],
+                ],
+                width=0.8,
+            )
+
+            # Metric identification
+            if n == 1:
+                ax.set_ylabel(rot)
+            else:
+                ax.set_title(rot, pad=12)
+
+            ax.set_axisbelow(True)
+            ax.grid(
+                axis="y",
+                alpha=PlotConfig.GRID_ALPHA,
+            )
+
+            y_max = max(b, o)
+
+            ax.set_ylim(
+                0.0,
+                y_max * 1.35 if y_max > 0 else 1.0
+            )
+
+            # Values inside the bars
+            for bar, value in zip(bars, [b, o]):
+
+                inside = y_max > 0 and value >= 0.15 * y_max
+
+                ax.annotate(
+                    f"{value:,.2f}",
+                    xy=(
+                        bar.get_x() + bar.get_width() / 2,
+                        bar.get_height(),
+                    ),
+                    xytext=(0, -6 if inside else 6),
+                    textcoords="offset points",
+                    ha="center",
+                    va="top" if inside else "bottom",
+                )
+
+            # Global difference
+            ax.text(
+                0.5,
+                0.98,
+                f"{delta:,.2f} ({_format_pct_label(pct)})",
+                transform=ax.transAxes,
+                ha="center",
+                va="top",
+                bbox={
+                    "boxstyle": "round,pad=0.25",
+                    "facecolor": "white",
+                    "edgecolor": "#CCCCCC",
+                },
+            )
+
+        # Hide unused subplots
+        for ax in axes.flat[n:]:
+            ax.set_visible(False)
+
+        fig.tight_layout(
+            pad=1.0,
+            h_pad=1.5,
+            w_pad=1.5,
+        )
+
+        try:
+            if output_png:
+                safe_save_plot(fig, output_png)
+            else:
+                plt.show()
+        finally:
+            plt.close(fig)
 
 def plot_absolute_by_stop_in_blocks(
     df_stop: pd.DataFrame,

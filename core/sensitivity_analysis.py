@@ -35,7 +35,7 @@ def load_base_context() -> Dict[str, Any]:
     df_profile = track_context["df_processed"]
     geometry = track_context["geometry"]
     stops = extract_stops(df_profile)
-    bank_i, bank_ii, bank_iii = load_moves_banks(path_map["input_data_dir"])
+    bank_i, bank_ii, bank_iii, bank_iv, bank_v = load_moves_banks(path_map["input_data_dir"])
     cfg_base = build_config()
 
     return {
@@ -46,6 +46,8 @@ def load_base_context() -> Dict[str, Any]:
         "bank_i": bank_i,
         "bank_ii": bank_ii,
         "bank_iii": bank_iii,
+        "bank_iv": bank_iv,
+        "bank_v": bank_v,
         "cfg_base": cfg_base,
     }
 
@@ -109,6 +111,8 @@ def run_sensitivity_scenario(context: Dict[str, Any], scenario_cfg: Dict[str, fl
         bancodepesquisaI_Nox_THC_CO=context["bank_i"],
         bancodepesquisaII_energia_n2o=context["bank_ii"],
         bancodepesquisaIII_taxadeajuste=context["bank_iii"],
+        bancodepesquisaIV_carbono_elementar=context["bank_iv"],
+        bancodepesquisaV_carbono_nao_elementar=context["bank_v"],
         cfg=cfg,
         sourcebin_token="48",
         strict_unique_rates=True,

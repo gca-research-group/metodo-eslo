@@ -5,9 +5,10 @@
 # - Integrates emissions from MOVES reference-rate tables using opMode fractions.
 #
 # Reference-rate structure: MOVES emissions utilities — kinematic profile, opMode classification, and GHG integration
-# - Bank I: NOx, THC, and CO rates by opModeID × polProcessID, filtered by yy and ageGroupID.
-# - Bank II: energy 9101 and N2O 601 rates by opModeID, aggregated over sourceBinID.
+# - Bank I: NOx, THC, and CO rates by opModeID × polProcessID, filtered by capped yy and ageGroupID.
+# - Bank II: energy 9101 and N2O 601 rates by opModeID and extended yy.
 # - Bank III: energy adjustment factor applied only to energy 9101.
+# - Banks IV/V: EC and NonECPM rates by opModeID, extended yy and ageGroupID.
 #
 # Implemented adjustments:
 # - Fixed f_scale = 10.0 for MOVES regClassID 48, MY >= 2010.
@@ -22,6 +23,7 @@
 # GHG calculation:
 # - CO2 from energy 9101.
 # - N2O from Bank II 601.
+# - PM2.5 from Banks IV/V only.
 # - CH4 estimated from THC.
 # - CO2eq = CO2 + GWP_CH4*CH4 + GWP_N2O*N2O
 # ==========================================================
@@ -131,7 +133,7 @@ def _require_cols(df: pd.DataFrame, cols: List[str], name: str) -> None:
 
 
 # ==========================================================
-# Idade -> ageGroupID e yy (suas regras)
+# Idade -> ageGroupID e source-bin year codes
 # ==========================================================
 def _set_mass_emission_metrics(
     out: Dict[str, float],
@@ -189,7 +191,6 @@ def model_year_to_yy(model_year: int) -> int:
         return 40
     raise ValueError("ano_fabricacao fora do intervalo suportado (2010–2026).")
 
-
 # ==========================================================
 # Bus road-load coefficients (EPA PERE)
 # ==========================================================
@@ -218,6 +219,9 @@ def load_parameters(env: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(
             f"Negative vehicle age: REF_YEAR={ref_year} < BUS_FABRICATION_YEAR={manufacture_year}"
         )
+
+    age_group_id = age_years_to_age_group_id(vehicle_age_years)
+    model_year_group_id = model_year_to_yy(manufacture_year)
 
     # Defaults aligned with the current scenario (urban diesel bus).
     sourceTypeID = int(_env_get(env, "MOVES_SOURCETYPEID", 42))
@@ -250,10 +254,9 @@ def load_parameters(env: Dict[str, Any]) -> Dict[str, Any]:
         "ref_year": int(ref_year),
         "idade_anos": float(vehicle_age_years),
         "vehicle_age_years": float(vehicle_age_years),
-
-        "sourceTypeID": int(sourceTypeID),
-        "regClassID": int(regClassID),
-        "fuelTypeID": int(fuelTypeID),
+        "ageGroupID": int(age_group_id),
+        "yy": int(model_year_group_id),
+        "yy_extended": int(model_year_group_id),
 
         "carbon_g_per_kj": carbon_g_per_kj,
         "oxidation_frac": oxidation_frac,
@@ -663,6 +666,7 @@ def _normalize_sourcebin_str(sourceBinID: Any) -> str:
     s = str(sourceBinID).strip()
     if not s:
         return ""
+    s = s.replace(",", "")
     if "e" in s.lower() or "." in s:
         try:
             return format(Decimal(s), "f").split(".")[0]
@@ -671,26 +675,57 @@ def _normalize_sourcebin_str(sourceBinID: Any) -> str:
     return s
 
 
-def extract_yy_from_sourcebin(sourceBinID: Any, *, token: str = "48") -> Optional[int]:
+def extract_sourcebin_fields(
+    sourceBinID: Any,
+) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    """Extract fuelTypeID, regClassID and short model-year-group code (yy).
+
+    Expected sourceBinID layout used by the project banks:
+        1 | FF | TT | RR | YY | ...
+    where FF is fuelTypeID, RR is regClassID and YY is the short
+    model-year-group code used by the project.
+    """
     s = _normalize_sourcebin_str(sourceBinID)
-    i = s.find(token)
-    if i < 0:
-        return None
-    j = i + len(token)
-    if j + 2 > len(s):
-        return None
-    yy_str = s[j : j + 2]
-    if not yy_str.isdigit():
-        return None
-    return int(yy_str)
+    if len(s) < 9:
+        return None, None, None
+
+    fuel_str = s[1:3]
+    reg_str = s[5:7]
+    yy_str = s[7:9]
+
+    if not fuel_str.isdigit() or not reg_str.isdigit() or not yy_str.isdigit():
+        return None, None, None
+
+    return int(fuel_str), int(reg_str), int(yy_str)
 
 
-def _filter_by_yy(df: pd.DataFrame, yy: int, *, token: str = "48", col_sourcebin: str = "sourceBinID") -> pd.DataFrame:
+def _filter_by_yy(
+    df: pd.DataFrame,
+    yy: int,
+    *,
+    token: str = "48",
+    col_sourcebin: str = "sourceBinID",
+) -> pd.DataFrame:
+    """Filter source bins by regulatory class and short model-year group.
+
+    The argument name ``token`` is retained for compatibility with the rest of
+    the project; it represents the regulatory class (48 for Urban Bus).
+    """
     if col_sourcebin not in df.columns:
         return df
+
+    reg_class_id = int(token)
     t = df.copy()
-    t["_yy_extr"] = t[col_sourcebin].apply(lambda x: extract_yy_from_sourcebin(x, token=token))
-    return t.loc[t["_yy_extr"] == int(yy)].drop(columns=["_yy_extr"])
+    parsed = t[col_sourcebin].apply(extract_sourcebin_fields)
+    t["_regClass_extr"] = parsed.apply(lambda x: x[1])
+    t["_yy_extr"] = parsed.apply(lambda x: x[2])
+
+    t = t.loc[
+        (t["_regClass_extr"] == reg_class_id)
+        & (t["_yy_extr"] == int(yy))
+    ].copy()
+
+    return t.drop(columns=["_regClass_extr", "_yy_extr"])
 
 
 # ==========================================================
@@ -981,9 +1016,9 @@ def rates_bank1_pol(
     if missing:
         raise ValueError(f"Bank I is missing required columns: {sorted(missing)}")
 
-    vehicle_age_years = float(cfg.get("vehicle_age_years", cfg["idade_anos"]))
-    ageGroupID = age_years_to_age_group_id(vehicle_age_years)
-    yy = model_year_to_yy(int(cfg["ano_fabricacao"]))
+    # Calculated once in load_parameters() and reused here.
+    ageGroupID = int(cfg["ageGroupID"])
+    yy = int(cfg["yy"])
 
     p = bancodepesquisaI_Nox_THC_CO.copy()
     p = _filter_by_yy(p, yy, token=sourcebin_token, col_sourcebin="sourceBinID")
@@ -1065,6 +1100,138 @@ def bank2_rates_by_opmode(
         out = t.groupby("opModeID", as_index=False)["meanBaseRate"].median()
 
     return out.rename(columns={"meanBaseRate": "rate_per_hr"})
+
+
+# ==========================================================
+# Banks IV/V: PM2.5 component rates by opModeID
+# ==========================================================
+def pm25_rates_by_opmode(
+    banco_pm25: pd.DataFrame,
+    cfg: Dict[str, Any],
+    *,
+    polProcessID: int,
+    sourcebin_token: str = "48",
+) -> pd.DataFrame:
+    """Prepare EC or NonECPM running-exhaust rates for the selected bus.
+
+    Expected updated Bank IV/V columns:
+      sourceBinID, polProcessID, opModeID, ageGroupID,
+      adjustedRate_g_per_hr
+
+    The final PM2.5 calculation uses adjustedRate_g_per_hr because the
+    adjustment already present in the updated CSV must not be applied again.
+    """
+    _require_cols(
+        banco_pm25,
+        [
+            "sourceBinID",
+            "polProcessID",
+            "opModeID",
+            "ageGroupID",
+            "adjustedRate_g_per_hr",
+        ],
+        "Banco PM2.5",
+    )
+
+    yy = int(cfg["yy_extended"])
+    ageGroupID = int(cfg["ageGroupID"])
+    fuelTypeID = int(cfg.get("fuelTypeID", 2))
+
+    t = banco_pm25.copy()
+    t = t.dropna(
+        subset=[
+            "sourceBinID",
+            "polProcessID",
+            "opModeID",
+            "ageGroupID",
+            "adjustedRate_g_per_hr",
+        ]
+    ).copy()
+
+    t["sourceBinID"] = t["sourceBinID"].astype(str).str.strip()
+    t["polProcessID"] = pd.to_numeric(t["polProcessID"], errors="raise").astype(int)
+    t["opModeID"] = pd.to_numeric(t["opModeID"], errors="raise").astype(int)
+    t["ageGroupID"] = pd.to_numeric(t["ageGroupID"], errors="raise").astype(int)
+    t["adjustedRate_g_per_hr"] = pd.to_numeric(
+        t["adjustedRate_g_per_hr"], errors="raise"
+    ).astype(float)
+
+    # Select EC (11201) or NonECPM (11801).
+    t = t.loc[t["polProcessID"] == int(polProcessID)].copy()
+    if t.empty:
+        raise ValueError(f"Banco PM2.5 vazio para polProcessID={polProcessID}")
+
+    # Select Urban Bus regulatory class and the model-year group.
+    t = _filter_by_yy(
+        t,
+        yy,
+        token=sourcebin_token,
+        col_sourcebin="sourceBinID",
+    )
+    if t.empty:
+        raise ValueError(
+            f"Banco PM2.5 sem linhas para regClassID={sourcebin_token}, "
+            f"yy={yy}, polProcessID={polProcessID}"
+        )
+
+    # The updated PM2.5 banks contain more than one fuel type for the same
+    # regClass/yy (e.g. 02=diesel and 03=CNG). Keep only the configured fuel.
+    parsed_fuel = t["sourceBinID"].apply(extract_sourcebin_fields)
+    t["_fuelType_extr"] = parsed_fuel.apply(lambda x: x[0])
+    t = t.loc[t["_fuelType_extr"] == fuelTypeID].drop(columns=["_fuelType_extr"]).copy()
+    if t.empty:
+        raise ValueError(
+            f"Banco PM2.5 sem linhas para fuelTypeID={fuelTypeID}, "
+            f"regClassID={sourcebin_token}, yy={yy}, polProcessID={polProcessID}"
+        )
+
+    # Select the MOVES age group of the vehicle.
+    t = t.loc[t["ageGroupID"] == ageGroupID].copy()
+    if t.empty:
+        raise ValueError(
+            f"Banco PM2.5 sem linhas para fuelTypeID={fuelTypeID}, "
+            f"regClassID={sourcebin_token}, yy={yy}, "
+            f"ageGroupID={ageGroupID}, polProcessID={polProcessID}"
+        )
+
+    opmode_offset_by_yy = {
+        20: 1900,
+        30: 2000,
+        31: 2000,
+        32: 2000,
+        35: 2100,
+        36: 2100,
+        40: 2100,
+    }
+    opmode_offset = opmode_offset_by_yy.get(yy)
+    if opmode_offset is not None:
+        prefixed = t["opModeID"].between(opmode_offset, opmode_offset + 40)
+        t.loc[prefixed, "opModeID"] -= opmode_offset
+
+    rate_counts = t.groupby("opModeID")["adjustedRate_g_per_hr"].nunique()
+    conflicting_modes = rate_counts.loc[rate_counts > 1].index
+    if len(conflicting_modes):
+        details = (
+            t.loc[
+                t["opModeID"].isin(conflicting_modes),
+                ["sourceBinID", "opModeID", "adjustedRate_g_per_hr"],
+            ]
+            .sort_values(["opModeID", "sourceBinID"])
+            .to_string(index=False)
+        )
+        raise ValueError(
+            "Banco PM2.5 possui taxas distintas para o mesmo opModeID "
+            f"(polProcessID={polProcessID}, yy={yy}, ageGroupID={ageGroupID}, "
+            f"fuelTypeID={fuelTypeID}):\n{details}"
+        )
+
+    rates = t.drop_duplicates(subset=["opModeID"])[
+        ["opModeID", "adjustedRate_g_per_hr"]
+    ].rename(columns={"adjustedRate_g_per_hr": "rate_g_per_hr"})
+    rates["opModeID"] = pd.to_numeric(rates["opModeID"], errors="raise").astype(int)
+    rates["rate_g_per_hr"] = pd.to_numeric(rates["rate_g_per_hr"], errors="raise").astype(float)
+
+    return rates
 
 
 # ==========================================================
@@ -1205,6 +1372,8 @@ class RatesPack:
     bank1_rates: pd.DataFrame  # opModeID, polProcessID, rate_g_per_hr
     bank2_energy_9101: pd.DataFrame  # opModeID, rate_kj_per_hr
     bank2_n2o_601: pd.DataFrame  # opModeID, rate_g_per_hr
+    bank4_elemental_carbon: pd.DataFrame  # opModeID, rate_g_per_hr
+    bank5_non_elemental_carbon: pd.DataFrame  # opModeID, rate_g_per_hr
 
     energy_adjustment_factor: float  # Banco III (aplica somente energia 9101)
 
@@ -1217,6 +1386,8 @@ def build_rates_pack(
     bancodepesquisaI_Nox_THC_CO: pd.DataFrame,
     bancodepesquisaII_energia_n2o: pd.DataFrame,
     bancodepesquisaIII_taxadeajuste: pd.DataFrame,
+    bancodepesquisaIV_carbono_elementar: pd.DataFrame,
+    bancodepesquisaV_carbono_nao_elementar: pd.DataFrame,
     cfg: Dict[str, Any],
     *,
     sourcebin_token: str = "48",
@@ -1226,7 +1397,8 @@ def build_rates_pack(
     strict_bank3: bool = True,
 ) -> RatesPack:
     """Prepare the reference-rate bundle used by aggregate emissions integration."""
-    yy = model_year_to_yy(int(cfg["ano_fabricacao"]))
+    yy = int(cfg["yy"])
+    yy_extended = int(cfg["yy_extended"])
 
     r1 = rates_bank1_pol(
         bancodepesquisaI_Nox_THC_CO,
@@ -1239,7 +1411,7 @@ def build_rates_pack(
     e9101 = bank2_rates_by_opmode(
         bancodepesquisaII_energia_n2o,
         polProcessID=9101,
-        sourcebin_yy=yy,
+        sourcebin_yy=yy_extended,
         sourcebin_token=sourcebin_token,
         agg_sourcebin=bank2_agg_sourcebin,
         strict=True,
@@ -1248,11 +1420,25 @@ def build_rates_pack(
     n601 = bank2_rates_by_opmode(
         bancodepesquisaII_energia_n2o,
         polProcessID=601,
-        sourcebin_yy=yy,
+        sourcebin_yy=yy_extended,
         sourcebin_token=sourcebin_token,
         agg_sourcebin=bank2_agg_sourcebin,
         strict=True,
     ).rename(columns={"rate_per_hr": "rate_g_per_hr"})
+
+    elemental_carbon = pm25_rates_by_opmode(
+        bancodepesquisaIV_carbono_elementar,
+        cfg,
+        polProcessID=11201,
+        sourcebin_token=sourcebin_token,
+    )
+
+    non_elemental_carbon = pm25_rates_by_opmode(
+        bancodepesquisaV_carbono_nao_elementar,
+        cfg,
+        polProcessID=11801,
+        sourcebin_token=sourcebin_token,
+    )
 
     adj = extract_bank3_adjustment_factor(
         bancodepesquisaIII_taxadeajuste,
@@ -1272,6 +1458,8 @@ def build_rates_pack(
         bank1_rates=r1,
         bank2_energy_9101=e9101,
         bank2_n2o_601=n601,
+        bank4_elemental_carbon=elemental_carbon,
+        bank5_non_elemental_carbon=non_elemental_carbon,
         energy_adjustment_factor=float(adj),
         ch4_thc_ratio=ratio,
         carbon_g_per_kj=float(cfg["carbon_g_per_kj"]),
@@ -1410,6 +1598,65 @@ def integrate_kinematic_profile_emissions_with_ghg(
 
     _set_mass_emission_metrics(out, "N2O_g", n2o_g, sho_h=SHO_h, dist_m=dist_m, dist_mi=dist_mi)
 
+    # ---- Banks IV/V: PM2.5 = Elemental Carbon + NonECPM ----
+    # Bank IV/V rates were already filtered by extended yy and ageGroupID in build_rates_pack().
+    ec = rates_pack.bank4_elemental_carbon
+    df_ec = df_omd.merge(ec, on="opModeID", how="left")
+    if strict and df_ec["rate_g_per_hr"].isna().any():
+        falt = df_ec.loc[df_ec["rate_g_per_hr"].isna(), "opModeID"].unique().tolist()
+        raise ValueError(f"Banco IV sem rate_g_per_hr para opModeID: {falt}")
+    df_ec = df_ec.dropna(subset=["rate_g_per_hr"]).copy()
+    elemental_carbon_rate_gph = float(
+        (df_ec["opModeFraction"].astype(float) * df_ec["rate_g_per_hr"].astype(float)).sum()
+    )
+
+    nec = rates_pack.bank5_non_elemental_carbon
+    df_nec = df_omd.merge(nec, on="opModeID", how="left")
+    if strict and df_nec["rate_g_per_hr"].isna().any():
+        falt = df_nec.loc[df_nec["rate_g_per_hr"].isna(), "opModeID"].unique().tolist()
+        raise ValueError(f"Banco V sem rate_g_per_hr para opModeID: {falt}")
+    df_nec = df_nec.dropna(subset=["rate_g_per_hr"]).copy()
+    non_elemental_carbon_rate_gph = float(
+        (df_nec["opModeFraction"].astype(float) * df_nec["rate_g_per_hr"].astype(float)).sum()
+    )
+
+    # Running-exhaust PM2.5 is computed from tailpipe EC + NonECPM only.
+    pm25_tailpipe_rate_gph = float(elemental_carbon_rate_gph + non_elemental_carbon_rate_gph)
+    pm25_rate_gph = float(pm25_tailpipe_rate_gph)
+    elemental_carbon_g = float(elemental_carbon_rate_gph * SHO_h)
+    non_elemental_carbon_g = float(non_elemental_carbon_rate_gph * SHO_h)
+
+    _set_mass_emission_metrics(
+        out,
+        "EC_g",
+        elemental_carbon_g,
+        sho_h=SHO_h,
+        dist_m=dist_m,
+        dist_mi=dist_mi,
+    )
+    _set_mass_emission_metrics(
+        out,
+        "NonECPM_g",
+        non_elemental_carbon_g,
+        sho_h=SHO_h,
+        dist_m=dist_m,
+        dist_mi=dist_mi,
+    )
+    pm25_g = float(elemental_carbon_g + non_elemental_carbon_g)
+
+    # Diagnostic outputs are useful when validating against MOVES.
+    out["PM2.5_tailpipe_gph"] = float(pm25_tailpipe_rate_gph)
+    out["PM2.5_rate_gph"] = float(pm25_rate_gph)
+
+    _set_mass_emission_metrics(
+        out,
+        "PM2.5_g",
+        pm25_g,
+        sho_h=SHO_h,
+        dist_m=dist_m,
+        dist_mi=dist_mi,
+    )
+
     # ---- CH4 via THC (FIXO) ----
     thc_g = float(out.get("THC_g", 0.0))
     ch4_g = float(thc_g * float(rates_pack.ch4_thc_ratio))
@@ -1436,9 +1683,3 @@ def integrate_kinematic_profile_emissions_with_ghg(
 
 
     return out
-
-
-
-
-
-
