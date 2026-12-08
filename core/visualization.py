@@ -28,6 +28,8 @@ class PlotConfig:
     FIGURE_SIZE = (15, 3.5)
     FIGURE_SIZE_LARGE = (12, 6)
     DPI = 300
+    FONT_FAMILY = "DejaVu Sans"
+    FONT_SIZE = 10
     STYLE = "seaborn-v0_8-whitegrid"
     COLORS = {
         "profile_original": "#388E3C",
@@ -737,8 +739,7 @@ def plot_global_comparison(
         "figure.titlesize": PlotConfig.FONT_SIZE,
         "figure.labelsize": PlotConfig.FONT_SIZE,
 
-        "mathtext.fontset": "custom",
-        "mathtext.rm": PlotConfig.FONT_FAMILY,
+        "mathtext.fontset": "dejavusans",
 
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
